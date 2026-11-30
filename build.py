@@ -34,7 +34,10 @@ STANDARD = {"normal", "reverse", "ex"}
 
 
 def fetch(url):
-    for _ in range(3):
+    import time
+    for attempt in range(3):
+        if attempt:
+            time.sleep(2 * attempt)  # tcgdex throttles bursts; back off instead of hammering
         try:
             with urllib.request.urlopen(url, timeout=30) as r:
                 return json.load(r)
@@ -44,6 +47,16 @@ def fetch(url):
         except Exception:
             pass
     raise RuntimeError("failed: " + url)
+
+
+def safe_detail(setid, localid):
+    """One card that won't load mustn't sink the set: it goes in priceless and the nightly
+    refresh prices it."""
+    try:
+        return card_detail(setid, localid)
+    except RuntimeError:
+        print(f"  ! {setid}-{localid}: no details (will be priced by refresh)", flush=True)
+        return None
 
 
 def card_detail(setid, localid):
@@ -112,7 +125,7 @@ def build_set(sheet, setid, owned=None, special_cols=()):
     details = {}
     with ThreadPoolExecutor(max_workers=16) as ex:
         for b, d in zip(briefs, ex.map(
-                lambda b: card_detail(setid, b["localId"]), briefs)):
+                lambda b: safe_detail(setid, b["localId"]), briefs)):
             details[b["localId"]] = d
 
     cards = []
