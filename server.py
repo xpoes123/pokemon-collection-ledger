@@ -13,7 +13,7 @@ built-in server behind Caddy is plenty. Guardian restarts it if it dies.
 """
 import base64, difflib, functools, json, os, re, tempfile, threading, time, urllib.parse, urllib.request, uuid
 from build import fetch, price_for
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, send_from_directory
 
 STATE_FILE = os.environ.get("STATE_FILE", os.path.join(os.path.dirname(__file__), "state.json"))
 DATA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data.json")
@@ -74,14 +74,16 @@ def get_value():
 SCAN_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["cards"],
                "properties": {"cards": {"type": "array", "items": {
                    "type": "object", "additionalProperties": False,
-                   "required": ["name", "number", "total", "finish", "grader", "grade"],
+                   "required": ["name", "number", "total", "finish", "grader", "grade", "box"],
                    "properties": {"name": {"type": "string"}, "number": {"type": "string"},
                                   "total": {"type": "string"},
                                   "finish": {"type": "string",
                                              "enum": ["normal", "reverse", "poke", "master"]},
                                   "grader": {"type": "string",
                                              "enum": ["", "PSA", "BGS", "CGC", "TAG", "other"]},
-                                  "grade": {"type": "string"}}}}}}
+                                  "grade": {"type": "string"},
+                                  "box": {"type": "array", "items": {"type": "integer"},
+                                          "minItems": 4, "maxItems": 4}}}}}}
 SCAN_PROMPT = ("Every Pokémon TCG card visible in this photo (one card, a table spread, a binder "
                "page, or graded slabs), in reading order. For each: the name exactly as printed "
                "(e.g. \"Charizard ex\"); the collector number at the bottom split at the slash, "
@@ -90,7 +92,9 @@ SCAN_PROMPT = ("Every Pokémon TCG card visible in this photo (one card, a table
                "\"poke\" or \"master\" if that reverse foil has a Poké Ball or Master Ball pattern, "
                "else \"normal\". If the card is sealed in a graded slab, grader is the company on "
                "the label (PSA, BGS, CGC, TAG, or other) and grade is the grade on the label "
-               "(e.g. \"10\", \"9.5\"); otherwise both empty. Skip cards you can't read.")
+               "(e.g. \"10\", \"9.5\"); otherwise both empty. box is the card's (or slab's) "
+               "bounding box as [x1, y1, x2, y2] in 0-1000 coordinates relative to the image "
+               "width and height. Skip cards you can't read.")
 
 
 def _norm(name):
@@ -251,6 +255,12 @@ def scan_status(jid):
     if job is None:
         return jsonify(error="unknown job"), 404
     return jsonify(**job, ahead=ahead)
+
+
+@app.get("/api/scan/<jid>/photo")
+def scan_photo(jid):
+    # the page draws its pile circles over this; ids are unguessable and it's only cards
+    return send_from_directory(DONE_DIR, jid + ".jpg")
 
 
 os.makedirs(DONE_DIR, exist_ok=True)

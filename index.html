@@ -175,6 +175,12 @@
   .bulk-row .x{background:none;border:0;color:var(--dim);cursor:pointer;font-size:14px}
   .pill{font-family:'IBM Plex Mono',monospace;font-size:11px;padding:2px 7px;border-radius:99px;border:1px solid currentColor}
   .pill.new{color:var(--red2)} .pill.dup{color:var(--green)}
+  .scan-photo{position:relative;margin:12px 0;border-radius:10px;overflow:hidden}
+  .scan-photo img{width:100%;display:block}
+  .ring{position:absolute;border:4px solid;border-radius:50%;box-shadow:0 0 0 2px #0008}
+  .ring.dim{border-style:dashed;opacity:.7}
+  .ring span{position:absolute;left:50%;top:-4px;transform:translate(-50%,-50%);font:700 11px 'IBM Plex Mono',monospace;
+    color:#111;padding:1px 6px;border-radius:99px;white-space:nowrap}
   .bulk-tile.on{outline:2px solid var(--gold)}
   .bulk-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
   .sift-hint{font-size:11px;color:var(--dim);font-family:'IBM Plex Mono',monospace}
@@ -355,7 +361,9 @@ function uploadScan(file){return createImageBitmap(file).then(bm=>{
   c.width=bm.width*k;c.height=bm.height*k;c.getContext("2d").drawImage(bm,0,0,c.width,c.height);
   return new Promise(ok=>c.toBlob(ok,"image/jpeg",.85));
 }).then(b=>fetch("api/scan",{method:"POST",headers:{"Content-Type":"image/jpeg","Authorization":"Bearer "+TOKEN},body:b}))
-  .then(r=>r.json()).then(r=>{if(r.error)throw new Error(r.error);return r.id;});}
+  .then(r=>{if(r.status===401){canEdit=false;setStatus("🔒 wrong password — click to retry");
+    throw new Error("edit password rejected: tap 🔒 at the top, re-enter it, and re-add this photo");}
+    return r.json();}).then(r=>{if(r.error)throw new Error(r.error);return r.id;});}
 // resolves with the finished job; onWait(job) fires while it's still queued
 function pollScan(id,onWait){return new Promise((ok,bad)=>{const tick=()=>
   fetch("api/scan/"+id,{cache:"no-store"}).then(r=>r.json()).then(j=>{
@@ -418,7 +426,8 @@ function siftEl(s){
 // 💎 singles (worth ≥ the threshold), 🛡 slabs (graded), 📦 bulk (the rest).
 // The batch lives in localStorage so a reload mid-pile doesn't lose it.
 const BULK=(()=>{try{return JSON.parse(localStorage.getItem("pkmn-bulk"))||{};}catch(e){return{};}})();
-BULK.items=BULK.items||[];BULK.miss=BULK.miss||[];BULK.pending=BULK.pending||[];
+BULK.items=BULK.items||[];BULK.miss=BULK.miss||[];BULK.pending=BULK.pending||[];BULK.photos=BULK.photos||[];BULK.filed=BULK.filed||[];
+BULK.items.forEach(it=>{if(it.u==null)it.u=Math.random();});
 const saveBulk=()=>{try{localStorage.setItem("pkmn-bulk",JSON.stringify(BULK));}catch(e){}};
 let bulkFilter="all", bulkUploading=0, bulkWhy="";
 const findCard=(sid,n)=>{const st=DATA.sets.find(x=>x.id===sid);return st&&st.cards.find(c=>c.n===n);};
@@ -427,17 +436,19 @@ function finishToVariant(c,f){
   if(c.variants.includes(f)) return f;
   if(f!=="normal"&&c.variants.includes("reverse")) return "reverse";
   return c.variants[0];}
-function addScan(r){
+function addScan(r,jid){
+  const photo={id:jid,marks:[]}; BULK.photos.unshift(photo);
   for(const x of r.cards||[]){
+    const u=Math.random(); photo.marks.push({u,box:x.read.box});
     const g=x.read.grader?`${x.read.grader} ${x.read.grade}`.trim():"";
     const m=x.matches[0], c=m&&findCard(m.set,m.n);
-    if(c) BULK.items.push({set:m.set,n:m.n,v:finishToVariant(c,x.read.finish),alts:x.matches.length,g});
-    else if(x.ext) BULK.items.push({ext:x.ext,v:x.read.finish==="normal"?"normal":"reverse",g});
+    if(c) BULK.items.push({u,set:m.set,n:m.n,v:finishToVariant(c,x.read.finish),alts:x.matches.length,g});
+    else if(x.ext) BULK.items.push({u,ext:x.ext,v:x.read.finish==="normal"?"normal":"reverse",g});
     else BULK.miss.push(`${x.read.name} #${x.read.number}${x.read.total?"/"+x.read.total:""}`);}}
 const bulkRefresh=()=>{saveBulk();if(active==="bulk")renderBulk();};
 function watchJob(id){
   pollScan(id,j=>{if(waitText(j)!==bulkWhy){bulkWhy=waitText(j);bulkRefresh();}})
-    .then(addScan).catch(e=>BULK.miss.push("photo: "+e.message))
+    .then(r=>addScan(r,id)).catch(e=>BULK.miss.push("photo: "+e.message))
     .then(()=>{BULK.pending=BULK.pending.filter(x=>x!==id);bulkRefresh();});}
 function scanFiles(files){
   const q=[...files]; bulkUploading+=q.length; bulkRefresh();
@@ -447,11 +458,13 @@ function scanFiles(files){
       .then(()=>{bulkUploading--;bulkRefresh();next();});};
   next();next();}   // 2 uploads in flight; the server reads them one at a time anyway
 let bulkThr=(()=>{try{return +localStorage.getItem("pkmn-thr")||2;}catch(e){return 2;}})();
-const PILES=[["binder","📕 Binder","var(--red2)"],["single","💎 Singles","var(--gold)"],
-  ["slab","🛡 Slabs","var(--teal)"],["bulk","📦 Bulk","var(--green)"]];
+const PILES=[["binder","📕 Binder","#ff5a4e"],["single","💎 Singles","#f2c14e"],
+  ["slab","🛡 Slabs","#4ecdc4"],["bulk","📦 Bulk · crafts","#9aa0a6"]];
 // identical cards (same card, variant, grade) group into one row; each row says how many
 // copies go to each pile — e.g. 1 to the binder and the 2 spares to bulk
+const PILE_OF={};  // item uid -> pile, refreshed by bulkRows()
 function bulkRows(){
+  for(const k in PILE_OF) delete PILE_OF[k];
   const by={};
   BULK.items.forEach((it,i)=>{const k=(it.ext?it.ext.id:it.set+"|"+it.n)+"|"+it.v+"|"+it.g;
     (by[k]=by[k]||{...it,idx:[]}).idx.push(i);});
@@ -466,6 +479,7 @@ function bulkRows(){
     if(r.g){row.pile.slab=qty;left=0;}
     else if(!r.ext&&!isOwned(r.set,row.c,r.v)){row.pile.binder=1;left--;}
     row.pile[row.p>=bulkThr?"single":"bulk"]+=left;
+    r.idx.forEach((i,j)=>{PILE_OF[BULK.items[i].u]=r.g?"slab":(row.pile.binder&&j===0)?"binder":row.p>=bulkThr?"single":"bulk";});
     return row;})
   .sort((a,b)=>a.ord-b.ord||a.setName.localeCompare(b.setName)||(parseInt(a.n)||0)-(parseInt(b.n)||0)||String(a.n).localeCompare(b.n));}
 function renderBulk(){
@@ -485,7 +499,22 @@ function renderBulk(){
       ${BULK.items.length||BULK.miss.length?`<button class="sift-btn" data-clear>Clear batch</button>`:""}
     </div>
     <div class="sift-hint">Up to 9 cards or 4 slabs per photo, filling the frame, numbers / labels readable. Photos queue on the home GPU (and wait while the TV uses it): upload a whole pile and come back. Tap a pile to see just that pile, sorted by set then card #.</div>
+    <div class="bulk-photos"></div>
     <div class="bulk-list"></div>`;
+  const ph=sec.querySelector(".bulk-photos"), col=Object.fromEntries(PILES.map(([k,l,c])=>[k,[l,c]]));
+  for(const p of BULK.photos){
+    const marks=p.marks.filter(m=>m.box&&m.box.length===4);
+    if(!marks.length) continue;
+    const w=document.createElement("div"); w.className="scan-photo";
+    w.innerHTML=`<img src="api/scan/${encodeURIComponent(p.id)}/photo" alt="scanned photo" loading="lazy">`;
+    for(const m of marks){
+      const pile=PILE_OF[m.u], [lbl,c]=pile?col[pile]:BULK.filed.includes(m.u)?["✓ filed","#666"]:["? unidentified","#888"];
+      const [x1,y1,x2,y2]=m.box.map(v=>Math.max(0,Math.min(1000,v))/10);
+      const o=document.createElement("div"); o.className="ring"+(pile?"":" dim");
+      o.style.cssText=`left:${x1}%;top:${y1}%;width:${x2-x1}%;height:${y2-y1}%;border-color:${c}`;
+      o.innerHTML=`<span style="background:${c}">${pile==="bulk"?"📦 Steph":lbl.split(" ").slice(0,2).join(" ")}</span>`;
+      w.appendChild(o);}
+    ph.appendChild(w);}
   const list=sec.querySelector(".bulk-list"); let lastSet=null;
   for(const r of rows){
     if(bulkFilter!=="all"&&!r.pile[bulkFilter]) continue;
@@ -509,10 +538,10 @@ function renderBulk(){
   const cm=sec.querySelector("[data-commit]");
   // binder copies are filed away: mark owned and drop them from the batch (the spares stay)
   if(cm) cm.onclick=()=>{const drop=new Set();
-    rows.filter(r=>r.pile.binder).forEach(r=>{toggle(r.set,r.c,r.v);drop.add(r.idx[0]);});
+    rows.filter(r=>r.pile.binder).forEach(r=>{toggle(r.set,r.c,r.v);drop.add(r.idx[0]);BULK.filed.push(BULK.items[r.idx[0]].u);});
     BULK.items=BULK.items.filter((_,i)=>!drop.has(i));saveBulk();renderBulk();};
   const cl=sec.querySelector("[data-clear]");
-  if(cl) cl.onclick=()=>{BULK.items=[];BULK.miss=[];saveBulk();renderBulk();};
+  if(cl) cl.onclick=()=>{BULK.items=[];BULK.miss=[];BULK.photos=[];BULK.filed=[];saveBulk();renderBulk();};
   main.appendChild(sec); updateOverall();
 }
 
