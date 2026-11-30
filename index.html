@@ -201,9 +201,13 @@
   .st-view.has-shot .st-shotwrap{display:block}
   .st-shot{width:100%;display:block}
   .st-rings{position:absolute;inset:0}
-  .st-view.has-shot .st-live{position:absolute;right:8px;bottom:8px;width:28%;z-index:2;border:2px solid #fff6;
-    border-radius:8px;overflow:hidden;box-shadow:0 4px 16px #000a;cursor:pointer}
-  .st-view.has-shot .st-live .st-slot{border-width:1px}
+  .st-row{display:flex;gap:10px;align-items:stretch;margin:10px 0 4px}
+  .st-row .st-capture{margin:0;flex:1}
+  .st-livebox:empty{display:none}
+  .st-livebox{width:28%;flex:none}
+  .st-livebox .st-live{border:2px solid #fff6;border-radius:8px;overflow:hidden;cursor:pointer;background:#000}
+  .st-livebox .st-slot{border-width:1px}
+  .st-sheet{z-index:5}
   .st-capture{display:block;width:100%;margin:10px 0 4px;padding:16px;border:0;border-radius:14px;background:var(--gold);
     color:#231a0d;font:800 20px 'Bricolage Grotesque',sans-serif;cursor:pointer}
   .st-capture:disabled{opacity:.45;cursor:default}
@@ -420,7 +424,7 @@ function renderStation(){
       <div class="st-shotwrap"><img class="st-shot" alt=""><div class="st-rings"></div></div>
       <div class="st-live"><video playsinline muted autoplay></video><div class="st-slots"></div></div>
     </div>
-    <button class="st-capture" data-capture>📸 Capture</button>
+    <div class="st-row"><div class="st-livebox"></div><button class="st-capture" data-capture>📸 Capture</button></div>
     <div class="st-msg" data-msg></div>
     <div class="st-strip" data-strip></div>
     <div class="bulk-actions">
@@ -476,6 +480,10 @@ function drawStation(){
   const sec=document.querySelector(".station"), v=stVideo; if(!sec||!sec.querySelector(".st-view")) return;
   const b=shownBatch(), view=sec.querySelector(".st-view");
   view.classList.toggle("has-shot",!!b);
+  // live camera: the big view until the first capture, then a small preview beside Capture
+  // (over the photo it hid the bottom-right card and the "?" pop-up)
+  const live=sec.querySelector(".st-live"), home=b?sec.querySelector(".st-livebox"):view;
+  if(live.parentElement!==home){home.appendChild(live); if(v) v.play().catch(()=>{});}
   // live camera: big until the first capture, then a small inset (tap it to enlarge)
   if(v&&v.videoWidth){
     sec.querySelector(".st-live").style.aspectRatio=v.videoWidth+"/"+v.videoHeight;
@@ -622,8 +630,19 @@ function slotSheet(b,i){
       <div class="bulk-actions"><button class="sift-btn on" data-copy>＋ Add copy</button><button class="sift-btn" data-skip>Skip</button></div>`:""}
     <div class="st-cands">${r.cands.map((c,j)=>`<button data-c="${j}" class="${c===r.card?"on":""}">
       ${c.img?`<img src="${c.img}" alt="">`:""}<span>${c.name} #${c.n}<br><small>${c.set?DATA.sets.find(x=>x.id===c.set).name:c.set_name}</small></span></button>`).join("")}</div>
-    <div class="bulk-actions"><button class="sift-btn" data-none>Not any of these: skip it</button><button class="sift-btn" data-close>Close</button></div>`;
+    <input type="search" data-q placeholder="not listed? search your sets: name…" style="width:100%;margin:4px 0">
+    <div class="st-cands" data-found></div>
+    <div class="bulk-actions"><button class="sift-btn" data-none>Not a card I track: skip it</button><button class="sift-btn" data-close>Close</button></div>`;
   box.appendChild(sh);
+  // search every tracked set by name (newest sets first), for when the right card isn't listed
+  const q=sh.querySelector("[data-q]"), found=sh.querySelector("[data-found]");
+  q.oninput=()=>{const t=q.value.trim().toLowerCase(); found.innerHTML="";
+    if(t.length<2) return;
+    const hits=[];for(const st of [...DATA.sets].reverse())for(const c of st.cards)
+      if(c.name.toLowerCase().includes(t)&&hits.length<12) hits.push({set:st.id,n:c.n,name:c.name,img:imgsrc(c),sname:st.name,rarity:c.rarity});
+    found.innerHTML=hits.map((c,j)=>`<button data-h="${j}">${c.img?`<img src="${c.img}" alt="">`:""}<span>${c.name} #${c.n}<br><small>${c.sname} · ${c.rarity||""}</small></span></button>`).join("")||'<span class="sift-hint">no tracked card matches</span>';
+    found.querySelectorAll("[data-h]").forEach(el=>el.onclick=()=>{const c=hits[+el.dataset.h];
+      r.card={set:c.set,n:c.n,name:c.name,img:c.img}; r.ok=true; r.picked=true; done();});};
   const done=()=>{sh.remove();settleAll();saveBatches();if(r.logi!=null)ST.log[r.logi]={pile:r.pile,price:r.price,name:r.card&&r.card.name};saveST();drawStation();};
   sh.querySelectorAll("[data-c]").forEach(el=>el.onclick=()=>{r.card=r.cands[+el.dataset.c];r.ok=true;r.picked=true;done();});
   const cp=sh.querySelector("[data-copy]"); if(cp) cp.onclick=()=>{r.copy=true;r.ok=true;done();};
