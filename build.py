@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, "cache")
-XLSX = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser(
+XLSX = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] != "--add" else os.path.expanduser(
     "~/Downloads/Pokemon Master Sets.xlsx")
 
 # sheet name -> tcgdex set id
@@ -19,6 +19,8 @@ SETS = {
     "SCR": "sv07", "Phantasmal Flames": "me02", "Journey Together": "sv09",
     "CRI": "me04", "POR": "me03", "PRE": "sv08.5", "BLK": "sv10.5b",
     "WHT": "sv10.5w", "Ascended Heros": "me02.5",
+    # added after the sheet: no tab in the xlsx, start with nothing owned
+    "Pitch Black": "me05", "30th Celebration": "30th", "Delta Reign": "me06",
 }
 # order the sets appear on the page (newest-ish / your call — just the dict order)
 ORDER = list(SETS.keys())
@@ -96,76 +98,102 @@ def read_sheet_owned(ws_rows):
     return owned, list(cols.values())
 
 
+def build_set(sheet, setid, owned=None, special_cols=()):
+    """One set's entry for data.json: every card from tcgdex with its variants, prices and
+    owned marks (seeded from the sheet, if it has a tab)."""
+    owned = owned or {}
+    setmeta = fetch(f"https://api.tcgdex.net/v2/en/sets/{setid}")
+    briefs = setmeta["cards"]
+    print(f"{sheet:20s} {setid:8s} {len(briefs)} cards, "
+          f"{sum(len(v) for v in owned.values())} owned marks", flush=True)
+
+    os.makedirs(CACHE, exist_ok=True)
+    details = {}
+    with ThreadPoolExecutor(max_workers=16) as ex:
+        for b, d in zip(briefs, ex.map(
+                lambda b: card_detail(setid, b["localId"]), briefs)):
+            details[b["localId"]] = d
+
+    cards = []
+    for b in briefs:
+        lid = b["localId"]
+        try:
+            n = int(lid)
+        except ValueError:
+            n = None  # non-numeric promo-ish id; still show, just won't seed
+        d = details.get(lid) or {}
+        name = d.get("name") or b.get("name") or lid
+        rarity = d.get("rarity", "")
+        tv = d.get("variants", {}) or {}
+        is_ex = name.lower().endswith(" ex")
+
+        avail = []
+        if not is_ex:
+            avail.append("normal")            # ex cards' only print is the ex holo
+        if tv.get("reverse"):
+            avail.append("reverse")
+        if is_ex:
+            avail.append("ex")
+        # special reverse patterns (Poke/Master Ball etc): non-ex cards that have a reverse
+        for sc in special_cols:
+            if not is_ex and tv.get("reverse"):
+                avail.append(sc)
+
+        seed = owned.get(n, {}) if n is not None else {}
+        # keep a seed even if we didn't mark that variant available (sheet wins)
+        for k in seed:
+            if k not in avail:
+                avail.append(k)
+
+        prices = {v: price_for(v, d.get("pricing")) for v in avail}
+        cards.append({
+            "n": lid,
+            "name": name,
+            "rarity": rarity,
+            "img": b.get("image"),   # append /low.webp on the page
+            "variants": avail,
+            "owned": {k: True for k in seed},
+            "prices": prices,
+        })
+    return {"sheet": sheet, "id": setid, "name": setmeta["name"], "cards": cards}
+
+
 def main():
     import openpyxl
     wb = openpyxl.load_workbook(XLSX, read_only=True, data_only=True)
     out = []
     for sheet in ORDER:
-        setid = SETS[sheet]
-        rows = list(wb[sheet].iter_rows(values_only=True))
-        owned, sheet_cols = read_sheet_owned(rows)
-        special_cols = [c for c in sheet_cols if c not in STANDARD]
-
-        setmeta = fetch(f"https://api.tcgdex.net/v2/en/sets/{setid}")
-        briefs = setmeta["cards"]
-        print(f"{sheet:20s} {setid:8s} {len(briefs)} cards, "
-              f"{sum(len(v) for v in owned.values())} owned marks", flush=True)
-
-        details = {}
-        with ThreadPoolExecutor(max_workers=16) as ex:
-            for b, d in zip(briefs, ex.map(
-                    lambda b: card_detail(setid, b["localId"]), briefs)):
-                details[b["localId"]] = d
-
-        cards = []
-        for b in briefs:
-            lid = b["localId"]
-            try:
-                n = int(lid)
-            except ValueError:
-                n = None  # non-numeric promo-ish id; still show, just won't seed
-            d = details.get(lid) or {}
-            name = d.get("name") or b.get("name") or lid
-            rarity = d.get("rarity", "")
-            tv = d.get("variants", {}) or {}
-            is_ex = name.lower().endswith(" ex")
-
-            avail = []
-            if not is_ex:
-                avail.append("normal")            # ex cards' only print is the ex holo
-            if tv.get("reverse"):
-                avail.append("reverse")
-            if is_ex:
-                avail.append("ex")
-            # special reverse patterns (Poke/Master Ball etc): non-ex cards that have a reverse
-            for sc in special_cols:
-                if not is_ex and tv.get("reverse"):
-                    avail.append(sc)
-
-            seed = owned.get(n, {}) if n is not None else {}
-            # keep a seed even if we didn't mark that variant available (sheet wins)
-            for k in seed:
-                if k not in avail:
-                    avail.append(k)
-
-            prices = {v: price_for(v, d.get("pricing")) for v in avail}
-            cards.append({
-                "n": lid,
-                "name": name,
-                "rarity": rarity,
-                "img": b.get("image"),   # append /low.webp on the page
-                "variants": avail,
-                "owned": {k: True for k in seed},
-                "prices": prices,
-            })
-
-        out.append({"sheet": sheet, "id": setid, "name": setmeta["name"],
-                    "cards": cards})
+        owned, special_cols = {}, []
+        if sheet in wb.sheetnames:
+            owned, sheet_cols = read_sheet_owned(list(wb[sheet].iter_rows(values_only=True)))
+            special_cols = [c for c in sheet_cols if c not in STANDARD]
+        out.append(build_set(sheet, SETS[sheet], owned, special_cols))
 
     json.dump({"sets": out}, open(os.path.join(HERE, "data.json"), "w"))
     tot = sum(len(s["cards"]) for s in out)
     print(f"\nwrote data.json — {len(out)} sets, {tot} cards")
 
 
+def add_sets(names):
+    """Append sets to the existing data.json without the xlsx (the VPS has only data.json):
+    python3 build.py --add "Pitch Black" "Delta Reign". Leaves every other set, and the
+    portfolio, untouched; ownership lives in state.json anyway."""
+    path = os.path.join(HERE, "data.json")
+    data = json.load(open(path))
+    have = {s["id"] for s in data["sets"]}
+    for name in names:
+        if SETS[name] in have:
+            print(f"{name}: already in data.json")
+            continue
+        data["sets"].append(build_set(name, SETS[name]))
+    tmp = path + ".tmp"
+    json.dump(data, open(tmp, "w"))
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["--add"]:
+        add_sets(sys.argv[2:])
+    else:
+        main()
