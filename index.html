@@ -378,6 +378,7 @@ function renderStation(){
   sec.querySelector("[data-new]").onclick=b=>{const el=b.target;if(el.textContent!=="really?"){el.textContent="really?";return;}
     ST.log=[];ST.undo=null;stSlots.forEach(sl=>sl.res=null);saveST();renderStation();};
   stVideo=sec.querySelector("video");
+  if(!stStream) fetch("api/warm",{method:"POST",headers:authHdr()}).catch(()=>{});  // load the model while you deal
   const start=s=>{stStream=s;stVideo.srcObject=s;stVideo.play().catch(()=>{});
     if(navigator.wakeLock)navigator.wakeLock.request("screen").then(w=>stWake=w).catch(()=>{});
     clearInterval(stTimer); stTimer=setInterval(tickStation,300);};
