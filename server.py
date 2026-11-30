@@ -382,7 +382,7 @@ def lookup(name, number, total, finish, prefer=(), full_art=None):
             "alts": len(pool), "sure": sure}
 
 
-def resolve(data, cards, prefer=None):
+def resolve(data, cards, prefer=None, mixed=False):
     """Match every card read from one photo/batch. Piles are usually one set: the set whose
     official total was read most often (else the set most confident cards landed in) breaks
     ties for the doubtful ones."""
@@ -405,11 +405,19 @@ def resolve(data, cards, prefer=None):
         m = match(data, c["name"], c["number"], c.get("total", ""), prefer, c.get("full_art"))[:3]
         ext = None if m else lookup(c["name"], c["number"], c.get("total", ""), c["finish"],
                                     prefer, c.get("full_art"))
+        tracked = {s["id"] for s in data["sets"]}
+        tot = _num(c.get("total", ""))
+        if mixed and not (m and _num(m[0]["n"]) == _num(c["number"]) and (not tot or set_total(m[0]["set"]) == tot)):
+            # mixed singles (IRs/SIRs from anywhere): the card's own number + total can name any
+            # print on tcgdex, tracked or not; that beats a same-name guess from a tracked set
+            x = lookup(c["name"], c["number"], c.get("total", ""), c["finish"], (), c.get("full_art"))
+            xs = x["id"].rsplit("-", 1)[0] if x else None
+            if x and _num(x["n"]) == _num(c["number"]) and (not tot or set_total(xs) == tot):
+                m, ext = ([{"set": xs, "n": x["n"], "name": x["name"]}], None) if xs in tracked else ([], x)
         # a batch from a set we don't track (Pitch Black): names like Fomantis also exist in
         # tracked sets, so when the batch votes for an untracked set, look there first
-        tracked = {s["id"] for s in data["sets"]}
         tot_ok = not _num(c.get("total", "")) or set_total(m[0]["set"]) == _num(c.get("total", "")) if m else False
-        if m and any(p not in tracked for p in prefer) and not (_num(m[0]["n"]) == _num(c["number"]) and tot_ok):
+        if not mixed and m and any(p not in tracked for p in prefer) and not (_num(m[0]["n"]) == _num(c["number"]) and tot_ok):
             x = lookup(c["name"], c["number"], c.get("total", ""), c["finish"], prefer, c.get("full_art"))
             if x and x["id"].rsplit("-", 1)[0] in prefer:
                 m, ext = [], x
@@ -429,7 +437,7 @@ def resolve(data, cards, prefer=None):
         # ...and a total one digit off another set that also has this card is a near-miss for
         # it: a 30th Celebration Tropius read '/129' (30th = 128) in a Pitch Black batch
         near = lambda a, b: bool(a and b) and len(a) == len(b) and sum(x != y for x, y in zip(a, b)) == 1
-        if tot_ok and tot and m and any(near(tot, set_total(h["set"])) and h["set"] != m[0]["set"]
+        if tot_ok and tot and m and set_total(m[0]["set"]) != tot and any(near(tot, set_total(h["set"])) and h["set"] != m[0]["set"]
                                         for h in _cands(data, c["name"]) if h["_s"] >= 0.85):
             tot_ok = False
         sure = bool(m) and tot_ok and \
@@ -572,7 +580,7 @@ def scan_worker():
             else:  # station batch: one crop per occupied grid slot, read as a single card
                 with open(path) as f:
                     job = json.load(f)
-                slots, slabs = job["slots"], bool(job.get("slabs"))
+                slots, slabs, mixed = job["slots"], bool(job.get("slabs")), bool(job.get("mixed"))
                 reads, empty = [], []
 
                 def one(sl):
@@ -582,14 +590,16 @@ def scan_worker():
                         mine, gone = list(reads), [i for i, _ in empty]
                     # publish as each lands so the station lights slots up live. resolve() can hit
                     # tcgdex, so never under jobs_lock: status polls would hang behind it
-                    part = [{"slot": i, **r} for (i, _), r in zip(mine, resolve(data, [c for _, c in mine]))]
+                    part = [{"slot": i, **r} for (i, _), r in
+                            zip(mine, resolve(data, [c for _, c in mine], () if mixed else None, mixed))]
                     with jobs_lock:
                         if len(part) >= len(JOBS[jid].get("slots") or []):
                             JOBS[jid].update(status="running", slots=part, empty=gone)
                 with ThreadPoolExecutor(SLOT_PARALLEL) as ex:
                     list(ex.map(one, slots))
                 res = {"status": "done", "empty": [i for i, _ in empty],
-                       "slots": [{"slot": i, **r} for (i, _), r in zip(reads, resolve(data, [c for _, c in reads]))]}
+                       "slots": [{"slot": i, **r} for (i, _), r in
+                                 zip(reads, resolve(data, [c for _, c in reads], () if mixed else None, mixed))]}
         except Exception as e:  # Ollama down/garbled: keep the job, retry in a minute
             with jobs_lock:
                 JOBS[jid]["why"] = f"homelab model unavailable ({type(e).__name__}), retrying"
@@ -619,7 +629,8 @@ def scan():
                 not all(isinstance(x, dict) and isinstance(x.get("slot"), int) and isinstance(x.get("img"), str) for x in slots):
             return jsonify(error="need {slots: [{slot, img}]} with 1-12 slots"), 400
         with open(os.path.join(SCAN_DIR, jid + ".slots.json"), "w") as f:
-            json.dump({"slots": slots, "slabs": bool((request.get_json(silent=True) or {}).get("slabs"))}, f)
+            js = request.get_json(silent=True) or {}
+            json.dump({"slots": slots, "slabs": bool(js.get("slabs")), "mixed": bool(js.get("mixed"))}, f)
     elif not body or not (request.content_type or "").startswith("image/") or len(body) > 12_000_000:
         return jsonify(error="send one image ≤12MB as the request body"), 400
     else:
