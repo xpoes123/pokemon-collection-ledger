@@ -194,7 +194,7 @@
   .seg{display:flex;border:1px solid var(--line2);border-radius:99px;overflow:hidden}
   .seg button{background:none;border:0;color:var(--dim);font:12px 'IBM Plex Mono',monospace;padding:6px 10px;cursor:pointer}
   .seg button.on{background:var(--gold);color:#231a0d}
-  .st-view{position:relative;width:100%;max-height:78vh;background:#000;border-radius:10px;overflow:hidden;margin:auto}
+  .st-view{position:relative;width:100%;background:#000;border-radius:10px;overflow:hidden;margin:auto}
   .st-view video{width:100%;height:100%;object-fit:contain;display:block}
   .st-live{position:relative;width:100%}
   .st-shotwrap{display:none;position:relative}
@@ -419,6 +419,8 @@ function renderStation(){
       ${seg("layout",[["1","1"],["3x3","3×3"],["3x4","3×4"]])}
       ${seg("finish",[["normal","Normal"],["reverse","Reverse"],["poke","Poké Ball"],["master","Master Ball"]])}
       ${seg("trigger",[["tap","📸 Tap"],["auto","Auto"]])}
+      <select class="sift-btn" data-cam title="which camera (0.5× ultra-wide sees more table)"><option value="">camera…</option></select>
+      <button class="sift-btn" data-view></button>
     </div>
     <div class="st-view">
       <div class="st-shotwrap"><img class="st-shot" alt=""><div class="st-rings"></div></div>
@@ -440,16 +442,27 @@ function renderStation(){
   sec.querySelector("[data-undo]").onclick=undoFiling;
   sec.querySelector("[data-new]").onclick=e=>{const el=e.target;if(el.textContent!=="really?"){el.textContent="really?";return;}
     stBatches.forEach(fileBatch); ST.log=[];ST.undo=null;stBatches=[];stShown=null;saveST();saveBatches();renderStation();};
-  sec.querySelector(".st-live").onclick=()=>{stShown=stShown===-1?null:-1;drawStation();};   // tap the inset: big live view
+  const toggleView=()=>{stShown=stShown===-1?null:-1;drawStation();};   // big live camera <-> last capture
+  sec.querySelector(".st-live").onclick=toggleView; sec.querySelector("[data-view]").onclick=toggleView;
+  // camera picker: phones list each lens (iPhone: "Back Ultra Wide Camera" sees the most table)
+  const camSel=sec.querySelector("[data-cam]");
+  const listCams=()=>navigator.mediaDevices.enumerateDevices().then(ds=>{
+    const cams=ds.filter(d=>d.kind==="videoinput"&&d.label); if(!cams.length) return;
+    const cur=stStream&&stStream.getVideoTracks()[0].getSettings().deviceId;
+    camSel.innerHTML=cams.map(d=>`<option value="${d.deviceId}" ${d.deviceId===cur?"selected":""}>${d.label.replace(/camera/i,"cam")}</option>`).join("");}).catch(()=>{});
+  camSel.onchange=()=>{ST.cam=camSel.value; saveST(); if(stStream) stStream.getTracks().forEach(t=>t.stop()); stStream=null; stSlots=[]; renderStation();};
   stVideo=sec.querySelector("video");
   if(!stStream) fetch("api/warm",{method:"POST",headers:authHdr()}).catch(()=>{});  // load the model while you deal
   if(!stClaim){claimGpu();stClaim=setInterval(claimGpu,30000);}
   const start=s=>{stStream=s;stVideo.srcObject=s;stVideo.play().catch(()=>{});
     if(navigator.wakeLock)navigator.wakeLock.request("screen").then(w=>stWake=w).catch(()=>{});
     clearInterval(stTimer); stTimer=setInterval(tickStation,300);};
-  if(stStream) start(stStream);
-  else navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:"environment"},width:{ideal:4096},height:{ideal:3072}}})
-    .then(start).catch(e=>{stMsg="📷 camera unavailable: "+e.message;drawStation();});
+  const cam=ST.cam?{deviceId:{exact:ST.cam}}:{facingMode:{ideal:"environment"}};
+  if(stStream){start(stStream);listCams();}
+  else navigator.mediaDevices.getUserMedia({audio:false,video:{...cam,width:{ideal:4096},height:{ideal:3072}}})
+    .then(s=>{start(s);listCams();})
+    .catch(e=>{if(ST.cam){ST.cam="";saveST();renderStation();return;}   // that lens is gone: fall back
+      stMsg="📷 camera unavailable: "+e.message;drawStation();});
   drawStation();
 }
 
@@ -484,12 +497,17 @@ function drawStation(){
   // (over the photo it hid the bottom-right card and the "?" pop-up)
   const live=sec.querySelector(".st-live"), home=b?sec.querySelector(".st-livebox"):view;
   if(live.parentElement!==home){home.appendChild(live); if(v) v.play().catch(()=>{});}
-  // live camera: big until the first capture, then a small inset (tap it to enlarge)
+  // size to the screen (72vh tall at most) instead of clipping: the taller-than-screen view
+  // was cut off at the bottom and looked zoomed in
+  const shot=sec.querySelector(".st-shot");
+  const fit=(el,w,h)=>{el.style.aspectRatio=w+"/"+h; el.style.width=b&&el===live?"":`min(100%, ${72*w/h}vh)`; el.style.margin="0 auto";};
+  sec.querySelector("[data-view]").textContent=b?"👁 Live camera":stBatches.length?"🖼 Last capture":"";
+  sec.querySelector("[data-view]").style.display=stBatches.length?"":"none";
+  if(b&&shot.naturalWidth) fit(sec.querySelector(".st-shotwrap"),shot.naturalWidth,shot.naturalHeight);
   if(v&&v.videoWidth){
-    sec.querySelector(".st-live").style.aspectRatio=v.videoWidth+"/"+v.videoHeight;
+    fit(live,v.videoWidth,v.videoHeight);
     sec.querySelector(".st-slots").innerHTML=stSlots.map(sl=>{const [x,y,w,h]=sl.rect||[0,0,0,0];
       return `<div class="st-slot${sl.occ?" occ":""}" style="left:${x/v.videoWidth*100}%;top:${y/v.videoHeight*100}%;width:${w/v.videoWidth*100}%;height:${h/v.videoHeight*100}%"></div>`;}).join("");}
-  const shot=sec.querySelector(".st-shot");
   if(b){if(shot.dataset.n!==String(b.n)){shot.src=b.img;shot.dataset.n=b.n;}
     sec.querySelector(".st-rings").innerHTML=b.todo.map(i=>{const [x,y,w,h]=b.rects[i], r=b.res[i];
       if(r&&r.empty) return "";
