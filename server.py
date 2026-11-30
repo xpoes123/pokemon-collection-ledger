@@ -341,8 +341,14 @@ def lookup(name, number, total, finish, prefer=(), full_art=None):
     vote, `prefer`) names, then the nearest number. sure only when the number agrees or the
     exact name has one print in that set."""
     num, tot = _num(number), _num(total)
-    briefs = [b for b in tcgdex("cards?name=" + urllib.parse.quote(name)) or []
-              if "/tcgp/" not in (b.get("image") or "")]
+    briefs = tcgdex("cards?name=" + urllib.parse.quote(name)) or []
+    if not briefs and re.findall(r"[A-Za-z]{4,}", name):
+        # tcgdex wants the exact spelling ("Blastoise&Piplup GX" finds nothing): search the
+        # longest word and keep close names
+        word = max(re.findall(r"[A-Za-z]{4,}", name), key=len)
+        briefs = [b for b in tcgdex("cards?name=" + urllib.parse.quote(word)) or []
+                  if difflib.SequenceMatcher(None, _norm(name), _norm(b["name"])).ratio() >= 0.8]
+    briefs = [b for b in briefs if "/tcgp/" not in (b.get("image") or "")]
     if not any(b["id"].rsplit("-", 1)[0] in prefer for b in briefs):
         # misspelled read ("Crandidos"): fuzzy-match the names in the batch's set
         briefs += [b for sid in prefer for b in (tcgdex("sets/" + sid) or {}).get("cards", [])
