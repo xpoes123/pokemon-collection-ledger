@@ -15,7 +15,7 @@ it in the browser gets write access. Not adversarial; just keeps viewers read-on
 State is a single JSON file (STATE_FILE). Single user, low traffic — Flask's
 built-in server behind Caddy is plenty. Guardian restarts it if it dies.
 """
-import base64, collections, difflib, functools, io, json, os, re, tempfile, threading, time, urllib.parse, urllib.request, uuid
+import base64, collections, difflib, io, json, os, re, tempfile, threading, time, urllib.parse, urllib.request, uuid
 from concurrent.futures import ThreadPoolExecutor
 from build import fetch, price_for
 from PIL import Image
@@ -220,12 +220,21 @@ def _num(x):
     return m[1] if m else None
 
 
-@functools.lru_cache(maxsize=2048)
+_TCGDEX = {}
+
+
 def tcgdex(path):
-    try:
-        return fetch("https://api.tcgdex.net/v2/en/" + path)
-    except RuntimeError:
-        return None
+    """Cached tcgdex GET. Failures aren't cached (lru_cache kept a None from one hiccup or
+    rate limit forever, silently breaking that card's lookup until a restart)."""
+    if path not in _TCGDEX:
+        try:
+            got = fetch("https://api.tcgdex.net/v2/en/" + path)
+        except RuntimeError:
+            return None
+        if len(_TCGDEX) > 4000:  # ponytail: crude bound, plenty for a sorting session
+            _TCGDEX.clear()
+        _TCGDEX[path] = got
+    return _TCGDEX[path]
 
 
 def set_total(setid):
@@ -264,6 +273,9 @@ def match(data, name, number, total="", prefer=(), full_art=None):
     # number + set total both agree: that beats a slightly better name (a read that
     # dropped "N's" from "N's Darumaka" must not land on plain Darumaka in another set)
     pinned = [h for h in cands if num and tot and h["n"].lstrip("0") == num and set_total(h["set"]) == tot]
+    # ...unless that set has a clearly better name: "N's Vanillite" read with N's Vanilluxe's
+    # number is still N's Vanillite
+    pinned = [h for h in pinned if h["_s"] >= max(c["_s"] for c in cands if c["set"] == h["set"]) - 0.05]
     if pinned:
         return [{k: v for k, v in h.items() if k != "_s"} for h in sorted(pinned, key=lambda h: -h["_s"])]
     # the printed total is read far more reliably than the number: if it names a set that
@@ -297,52 +309,111 @@ def match(data, name, number, total="", prefer=(), full_art=None):
     return [{k: v for k, v in h.items() if k != "_s"} for h in pool]
 
 
-def lookup(name, number, total, finish):
-    """Any English card on tcgdex (sets we don't track: vintage, slabs, promos)."""
+def lookup(name, number, total, finish, prefer=(), full_art=None):
+    """Any English card on tcgdex (sets we don't track: a new set, vintage, promos). Same idea
+    as match(): the name finds the prints, then the set the printed total (or the batch's
+    vote, `prefer`) names, then the nearest number. sure only when the number agrees or the
+    exact name has one print in that set."""
     num, tot = _num(number), _num(total)
     briefs = [b for b in tcgdex("cards?name=" + urllib.parse.quote(name)) or []
-              if _num(b.get("localId")) == num and "/tcgp/" not in (b.get("image") or "")]
+              if "/tcgp/" not in (b.get("image") or "")]
+    if not any(b["id"].rsplit("-", 1)[0] in prefer for b in briefs):
+        # misspelled read ("Crandidos"): fuzzy-match the names in the batch's set
+        briefs += [b for sid in prefer for b in (tcgdex("sets/" + sid) or {}).get("cards", [])
+                   if difflib.SequenceMatcher(None, _norm(name), _norm(b["name"])).ratio() >= 0.8]
     if not briefs:
         return None
     setid = lambda b: b["id"].rsplit("-", 1)[0]
-    if tot:  # reprints share name+number; the printed total picks the set
-        briefs.sort(key=lambda b: set_total(setid(b)) != tot)
-    d = tcgdex("cards/" + briefs[0]["id"]) or {}
-    return {"id": briefs[0]["id"], "name": d.get("name", name), "n": briefs[0]["localId"],
-            "set_name": (d.get("set") or {}).get("name", setid(briefs[0])),
-            "rarity": d.get("rarity", ""), "img": briefs[0].get("image"),
+    exact = [b for b in briefs if num and _num(b.get("localId")) == num]
+    if tot and len(exact) > 1:  # reprints share name+number; the printed total picks the set
+        exact.sort(key=lambda b: set_total(setid(b)) != tot)
+    voted = [b for b in briefs if setid(b) in prefer]
+    if exact and (setid(exact[0]) in prefer or not voted and
+                  (len(exact) == 1 or not tot or set_total(setid(exact[0])) == tot)):
+        # name + number agree: one such print anywhere (totals get misread) or the total agrees
+        pool, sure = exact, len(exact) == 1 or set_total(setid(exact[0])) == tot
+    else:
+        in_set = [b for b in briefs if setid(b) in prefer] or \
+                 [b for b in briefs if tot and set_total(setid(b)) == tot]
+        if not in_set:  # nothing ties it to a set: only an exact number is worth showing
+            if not exact:
+                return None
+            pool, sure = exact, False
+        else:
+            n = int(num or 0)
+            secret = lambda b: int(_num(b.get("localId")) or 0) > int(set_total(setid(b)) or 10**6)
+            pool = sorted(in_set, key=lambda b: ((secret(b) != bool(full_art)) if full_art is not None else 0,
+                                                 abs(int(_num(b.get("localId")) or 0) - n)))
+            twins = [b for b in in_set if _norm(b["name"]) == _norm(pool[0]["name"]) and
+                     (full_art is None or secret(b) == secret(pool[0]))]
+            sure = _norm(pool[0]["name"]) == _norm(name) and len(twins) == 1
+    b = pool[0]
+    d = tcgdex("cards/" + b["id"]) or {}
+    return {"id": b["id"], "name": d.get("name", b["name"]), "n": b["localId"],
+            "set_name": (d.get("set") or {}).get("name", setid(b)),
+            "rarity": d.get("rarity", ""), "img": b.get("image"),
             "price": price_for("reverse" if finish != "normal" else "normal", d.get("pricing")),
-            "alts": len(briefs)}
+            "alts": len(pool), "sure": sure}
 
 
 def resolve(data, cards, prefer=None):
     """Match every card read from one photo/batch. Piles are usually one set: the set whose
     official total was read most often (else the set most confident cards landed in) breaks
     ties for the doubtful ones."""
+    if prefer is None and len(cards) >= 3:
+        # names survive blur that digits don't: three '/094' misreads of Pitch Black's '/084'
+        # named Phantasmal Flames (94) while all 10 names were Pitch Black cards
+        best = name_vote(data, cards)
+        if best:
+            return resolve(data, cards, (best,))
     if prefer is None:
         totals = collections.Counter(_num(c.get("total", "")) for c in cards)
         prefer = ()
-        for tot, _ in totals.most_common():
-            prefer = tuple(s["id"] for s in data["sets"] if tot and set_total(s["id"]) == tot)
-            if prefer:
-                break
+        # the most common non-blank total, if seen at least twice. If it's an untracked set's
+        # (Pitch Black's 84), prefer stays empty and the confident-match vote below names it
+        top = [(t, k) for t, k in totals.most_common() if t]
+        if top and top[0][1] >= 2:
+            prefer = tuple(s["id"] for s in data["sets"] if set_total(s["id"]) == top[0][0])
     out = []
     for c in cards:
         m = match(data, c["name"], c["number"], c.get("total", ""), prefer, c.get("full_art"))[:3]
-        ext = None if m else lookup(c["name"], c["number"], c.get("total", ""), c["finish"])
+        ext = None if m else lookup(c["name"], c["number"], c.get("total", ""), c["finish"],
+                                    prefer, c.get("full_art"))
+        # a batch from a set we don't track (Pitch Black): names like Fomantis also exist in
+        # tracked sets, so when the batch votes for an untracked set, look there first
+        tracked = {s["id"] for s in data["sets"]}
+        tot_ok = not _num(c.get("total", "")) or set_total(m[0]["set"]) == _num(c.get("total", "")) if m else False
+        if m and any(p not in tracked for p in prefer) and not (_num(m[0]["n"]) == _num(c["number"]) and tot_ok):
+            x = lookup(c["name"], c["number"], c.get("total", ""), c["finish"], prefer, c.get("full_art"))
+            if x and x["id"].rsplit("-", 1)[0] in prefer:
+                m, ext = [], x
         # sure = the number agrees, or the name is exact and only one print of it anywhere
         # is on the read's side (regular vs full art); the station asks about the rest
         twins = [h for h in m if _norm(h["name"]) == _norm(m[0]["name"]) and _secret(h) == _secret(m[0])] if m else []
         tot = _num(c.get("total", ""))
         sure = bool(m) and (not tot or set_total(m[0]["set"]) == tot) and \
             (_num(m[0]["n"]) == _num(c["number"]) or _norm(m[0]["name"]) == _norm(c["name"]) and len(twins) == 1) or \
-            bool(ext) and ext["alts"] == 1
+            bool(ext) and ext["sure"]
         out.append({"read": c, "matches": m, "ext": ext, "sure": sure})
-    if not prefer:  # no total consensus: vote with the confident matches, then redo the rest
-        votes = collections.Counter(r["matches"][0]["set"] for r in out if r["sure"] and r["matches"])
-        if votes:
-            return resolve(data, cards, (votes.most_common(1)[0][0],))
     return out
+
+
+def name_vote(data, cards):
+    """Which set (tracked or not) contains the most of these card names? A pile is usually one
+    set, and names survive blur that numbers don't: all 10 cards of a real Pitch Black batch
+    exist there (next best set: 4). Needs a clear majority, else no vote."""
+    votes = collections.Counter()
+    for c in cards:
+        if not c.get("name"):
+            continue
+        sets = {h["set"] for h in match(data, c["name"], "", "")}
+        sets |= {b["id"].rsplit("-", 1)[0] for b in tcgdex("cards?name=" + urllib.parse.quote(c["name"])) or []
+                 if "/tcgp/" not in (b.get("image") or "")}
+        votes.update(sets)
+    if not votes:
+        return None
+    best, k = votes.most_common(1)[0]
+    return best if k >= max(3, len(cards) / 2) else None
 
 
 # Scans run on the homelab GPU (Ollama over Tailscale), which the TV also uses, so
