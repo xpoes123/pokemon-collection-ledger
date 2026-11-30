@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, "cache")
-XLSX = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] != "--add" else os.path.expanduser(
+XLSX = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else os.path.expanduser(
     "~/Downloads/Pokemon Master Sets.xlsx")
 
 # sheet name -> tcgdex set id
@@ -144,13 +144,16 @@ def build_set(sheet, setid, owned=None, special_cols=()):
         avail = []
         if not is_ex:
             avail.append("normal")            # ex cards' only print is the ex holo
-        if tv.get("reverse"):
+        # tcgdex's variant flags lag for new sets (Delta Reign said no reverses), but a
+        # reverse-holofoil price on tcgplayer means the print exists
+        has_rev = tv.get("reverse") or "reverse-holofoil" in (((d.get("pricing") or {}).get("tcgplayer")) or {})
+        if has_rev:
             avail.append("reverse")
         if is_ex:
             avail.append("ex")
         # special reverse patterns (Poke/Master Ball etc): non-ex cards that have a reverse
         for sc in special_cols:
-            if not is_ex and tv.get("reverse"):
+            if not is_ex and has_rev:
                 avail.append(sc)
 
         seed = owned.get(n, {}) if n is not None else {}
@@ -191,7 +194,7 @@ def main():
     print(f"\nwrote data.json — {len(out)} sets, {tot} cards")
 
 
-def add_sets(names):
+def add_sets(names, replace=False):
     """Append sets to the existing data.json without the xlsx (the VPS has only data.json):
     python3 build.py --add "Pitch Black" "Delta Reign". Leaves every other set, and the
     portfolio, untouched; ownership lives in state.json anyway."""
@@ -199,10 +202,14 @@ def add_sets(names):
     data = json.load(open(path))
     have = {s["id"] for s in data["sets"]}
     for name in names:
-        if SETS[name] in have:
+        if SETS[name] in have and not replace:
             print(f"{name}: already in data.json")
             continue
-        data["sets"].append(build_set(name, SETS[name]))
+        new = build_set(name, SETS[name])
+        if SETS[name] in have:  # --readd: rebuild in place (keeps its position; ownership is in state.json)
+            data["sets"] = [new if x["id"] == SETS[name] else x for x in data["sets"]]
+        else:
+            data["sets"].append(new)
     tmp = path + ".tmp"
     json.dump(data, open(tmp, "w"))
     os.chmod(tmp, 0o644)
@@ -212,5 +219,7 @@ def add_sets(names):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--add"]:
         add_sets(sys.argv[2:])
+    elif sys.argv[1:2] == ["--readd"]:
+        add_sets(sys.argv[2:], replace=True)
     else:
         main()
