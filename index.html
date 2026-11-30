@@ -437,7 +437,8 @@ function renderStation(){
     <div class="st-strip" data-strip></div>
     <div class="bulk-actions">
       <button class="sift-btn" data-undo ${ST.undo?"":"disabled"}>↶ Undo last filing</button>
-      <button class="sift-btn" data-new>New session</button></div>
+      <button class="sift-btn" data-new>New session</button>
+      <button class="sift-btn" data-discard>🗑 Discard unfiled</button></div>
     <div class="st-sum" data-sum></div>`;
   main.appendChild(sec);
   sec.querySelector("[data-home]").onclick=()=>setActive("home");
@@ -446,6 +447,9 @@ function renderStation(){
     if(k==="layout") stSlots=[]; renderStation();});
   sec.querySelector("[data-capture]").onclick=()=>captureBatch(true);
   sec.querySelector("[data-undo]").onclick=undoFiling;
+  // drop captured batches WITHOUT filing them (e.g. results from an older matcher)
+  sec.querySelector("[data-discard]").onclick=e=>{const el=e.target;if(el.textContent!=="really? nothing gets filed"){el.textContent="really? nothing gets filed";return;}
+    stBatches=[];stShown=null;ST.log=[];saveST();saveBatches();stMsg="🗑 discarded; deal a fresh batch";renderStation();};
   sec.querySelector("[data-new]").onclick=e=>{const el=e.target;if(el.textContent!=="really?"){el.textContent="really?";return;}
     stBatches.forEach(fileBatch); ST.log=[];ST.undo=null;stBatches=[];stShown=null;saveST();saveBatches();renderStation();};
   const toggleView=()=>{stShown=stShown===-1?null:-1;drawStation();};   // big live camera <-> last capture
