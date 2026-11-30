@@ -686,7 +686,9 @@ function slotSheet(b,i){
     found.innerHTML=hits.map((c,j)=>`<button data-h="${j}">${c.img?`<img src="${c.img}" alt="">`:""}<span>${c.name} #${c.n}<br><small>${c.sname} · ${c.rarity||""}</small></span></button>`).join("")||'<span class="sift-hint">no tracked card matches</span>';
     found.querySelectorAll("[data-h]").forEach(el=>el.onclick=()=>{const c=hits[+el.dataset.h];
       r.card={set:c.set,n:c.n,name:c.name,img:c.img}; r.ok=true; r.picked=true; done();});};
-  const done=()=>{sh.remove();settleAll();saveBatches();if(r.logi!=null)ST.log[r.logi]={pile:r.pile,price:r.price,name:r.card&&r.card.name};saveST();drawStation();};
+  // put this card back: a poll that landed while the sheet was open (batch still reading)
+  // replaced b.res[i], and the pick would go to the orphaned copy
+  const done=()=>{b.res[i]=r;sh.remove();settleAll();saveBatches();if(r.logi!=null)ST.log[r.logi]={pile:r.pile,price:r.price,name:r.card&&r.card.name};saveST();drawStation();};
   sh.querySelectorAll("[data-c]").forEach(el=>el.onclick=()=>{r.card=r.cands[+el.dataset.c];r.ok=true;r.picked=true;done();});
   const cp=sh.querySelector("[data-copy]"); if(cp) cp.onclick=()=>{r.copy=true;r.ok=true;done();};
   const sk=sh.querySelector("[data-skip]"); if(sk) sk.onclick=()=>{r.copy=false;done();};
