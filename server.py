@@ -107,11 +107,12 @@ def get_value():
 @app.get("/api/search")
 def search_any():
     """Every English print of a name, any set: the ? sheet's "not listed?" box beyond the master sets."""
-    q = request.args.get("q", "").strip()[:60]
+    q, n = request.args.get("q", "").strip()[:60], _num(request.args.get("n", ""))
     if len(q) < 3:
         return jsonify([])
+    briefs = [b for b in _briefs(q) if not n or _num(b["localId"]) == n]
     return jsonify([{"id": b["id"], "name": b["name"], "n": b["localId"], "set": b["id"].rsplit("-", 1)[0].upper(),
-                     "img": b.get("image")} for b in _briefs(q)[:24]])
+                     "img": b.get("image")} for b in briefs[:24]])
 
 
 @app.get("/api/card/<cid>")
