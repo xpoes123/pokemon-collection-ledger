@@ -17,4 +17,9 @@ data["sets"].append({"id": "c", "cards": [{"n": "4", "name": "Charizard ex"}]})
 data["sets"][0]["cards"].append({"n": "4", "name": "Charizard ex"})
 assert server.match(data, "Charizard ex", "4", "102")[0]["set"] == "c"                         # total picks the set
 assert server.match(data, "Charizard ex", "4", "165")[0]["set"] == "a"
+# name-first: a garbled number still lands on the right print of that name
+assert server.match(data, "Charizard ex", "70", "165")[0]["n"] == "006"                       # regular print
+assert server.match(data, "Charizard ex", "198", "165")[0]["n"] == "199"                      # near a secret print -> secret
+assert server.match(data, "Charizard ex", "240", "165")[0]["n"] == "006"                      # junk past the total -> regular
+assert server.match(data, "Ivysaur", "", "", prefer=("b",))[0]["set"] == "b"                   # photo's set wins
 print("ok")
