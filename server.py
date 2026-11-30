@@ -568,19 +568,16 @@ def apply_art(data, c, r):
 
 
 def apply_art_hits(data, c, r):
-    """Top loaders come from anywhere (Cosmic Eclipse Piplup, promos): unless the tracked prints'
-    art already settled it, compare the artwork with every English print of the name."""
-    r = apply_art(data, c, r)
-    if r.get("art") and r["sure"] or not c.get("_img"):
-        return r
-    briefs = [b for b in _briefs(c["name"]) if b.get("image")]
-    if not 0 < len(briefs) <= 40:   # ponytail: cap the image downloads; a 100-print Pikachu stays a read
-        return r
+    """Top loaders come from any set, not just the master sets: compare the artwork with every
+    English print of the name; the tracked-only art check is the fallback."""
+    briefs = [b for b in _briefs(c["name"]) if b.get("image")] if c.get("_img") else []
+    if not 0 < len(briefs) <= 60:   # ponytail: cap the image downloads; a 150-print Pikachu stays tracked-only
+        return apply_art(data, c, r)
     by_key = {(b["id"].rsplit("-", 1)[0], b["localId"]): b for b in briefs}
     sc = art_scores(c["_img"], [(k[0], {"n": k[1], "img": b["image"]}) for k, b in by_key.items()])
     ranked = sorted(sc.items(), key=lambda kv: -kv[1])
     if not ranked or ranked[0][1] < 40 or len(ranked) > 1 and ranked[0][1] < 2 * max(ranked[1][1], 1):
-        return r
+        return apply_art(data, c, r)
     (sid, n), best = ranked[0]
     b = by_key[(sid, n)]
     if any(st["id"] == sid for st in data["sets"]):
@@ -760,7 +757,7 @@ def scan_worker():
                 base = (lambda rs: resolve_locked(data, rs, lock)) if lock else \
                        (lambda rs: resolve(data, rs, () if mixed else None, mixed))
                 strip = lambda r: {**r, "read": {k: v for k, v in r["read"].items() if k != "_img"}}
-                art = apply_art_hits if job.get("hits") else apply_art
+                art = apply_art_hits if mixed else apply_art   # singles can be from any set
                 res_of = lambda rs: [strip(art(data, c, r)) for c, r in zip(rs, base(rs))]
                 reads, empty = [], []
 
