@@ -104,6 +104,24 @@ def get_value():
     return jsonify(worth(data, load()))
 
 
+@app.get("/api/search")
+def search_any():
+    """Every English print of a name, any set: the ? sheet's "not listed?" box beyond the master sets."""
+    q = request.args.get("q", "").strip()[:60]
+    if len(q) < 3:
+        return jsonify([])
+    return jsonify([{"id": b["id"], "name": b["name"], "n": b["localId"], "set": b["id"].rsplit("-", 1)[0].upper(),
+                     "img": b.get("image")} for b in _briefs(q)[:24]])
+
+
+@app.get("/api/card/<cid>")
+def card_any(cid):
+    b = tcgdex("cards/" + urllib.parse.quote(cid))
+    if not b:
+        return jsonify(error="unknown card"), 404
+    return jsonify(_ext({"id": b["id"], "name": b["name"], "localId": b["localId"], "image": b.get("image")}, "normal", True))
+
+
 @app.get("/api/check")
 def check():
     """Is this edit password right? Lets the station stop before you deal anything."""
