@@ -713,7 +713,12 @@ def put_state():
             or not isinstance(body.get("packs"), dict):
         return jsonify(error="bad body — need {owned:{}, packs:{}}"), 400
     with state_lock:
-        save({**load(), "owned": body["owned"], "packs": body["packs"]})
+        st = load()
+        if body.get("merge"):  # current pages send only the cards they changed
+            st["owned"].update(body["owned"])
+        else:  # ponytail: legacy full overwrite for pages loaded before merge saves
+            st["owned"] = body["owned"]
+        save({**st, "packs": body["packs"]})
     return jsonify(ok=True)
 
 

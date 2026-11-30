@@ -56,4 +56,13 @@ assert server.match(data, "Pikachu", "", "") and not server.match(data, "Raichu"
 data["sets"][0]["cards"].append({"n": "17", "name": "Lampent"}); data["sets"][1]["cards"].append({"n": "37", "name": "Lampent"})
 assert server.match(data, "Lampent", "017", "", prefer=("b",))[0]["set"] == "b"                # voted set beats a stray number
 assert server.match(data, "Lampent", "017", "")[0]["set"] == "a"                                 # no vote: the number decides
+# merge saves: a page's PUT only touches the cards it changed
+import tempfile, json as _j
+server.STATE_FILE = tempfile.mktemp()
+server.save({"owned": {"x|1|normal": True, "y|2|normal": True}, "packs": {}, "extras": []})
+c = server.app.test_client() if hasattr(server.app, "test_client") else None
+if c:
+    c.put("/api/state", json={"owned": {"y|2|normal": False}, "packs": {}, "merge": True},
+          headers={"Authorization": "Bearer " + os.environ["EDIT_TOKEN"]})
+    assert _j.load(open(server.STATE_FILE))["owned"] == {"x|1|normal": True, "y|2|normal": False}
 print("ok")
