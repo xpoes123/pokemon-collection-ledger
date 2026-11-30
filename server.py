@@ -11,8 +11,9 @@ it in the browser gets write access. Not adversarial; just keeps viewers read-on
 State is a single JSON file (STATE_FILE). Single user, low traffic — Flask's
 built-in server behind Caddy is plenty. Guardian restarts it if it dies.
 """
-import base64, difflib, functools, json, os, re, tempfile, threading, time, urllib.parse, urllib.request, uuid
+import base64, collections, difflib, functools, io, json, os, re, tempfile, threading, time, urllib.parse, urllib.request, uuid
 from build import fetch, price_for
+from PIL import Image
 from flask import Flask, request, jsonify, send_from_directory
 
 STATE_FILE = os.environ.get("STATE_FILE", os.path.join(os.path.dirname(__file__), "state.json"))
@@ -86,8 +87,9 @@ SCAN_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["ca
                                           "minItems": 4, "maxItems": 4}}}}}}
 SCAN_PROMPT = ("Every Pokémon TCG card visible in this photo (one card, a table spread, a binder "
                "page, or graded slabs), in reading order. For each: the name exactly as printed "
-               "(e.g. \"Charizard ex\"); the collector number at the bottom split at the slash, "
-               "number=\"199\" and total=\"165\" from \"199/165\" (total empty if there is no slash); "
+               "(e.g. \"Charizard ex\"); the collector number printed small in the bottom-left "
+               "corner (NOT the HP at the top right), split at the slash: number=\"199\" and "
+               "total=\"165\" from \"199/165\" (total empty if there is no slash); "
                "the finish: \"reverse\" if the holo shine is on the card body rather than the art, "
                "\"poke\" or \"master\" if that reverse foil has a Poké Ball or Master Ball pattern, "
                "else \"normal\". If the card is sealed in a graded slab, grader is the company on "
@@ -95,6 +97,9 @@ SCAN_PROMPT = ("Every Pokémon TCG card visible in this photo (one card, a table
                "(e.g. \"10\", \"9.5\"); otherwise both empty. box is the card's (or slab's) "
                "bounding box as [x1, y1, x2, y2] in 0-1000 coordinates relative to the image "
                "width and height. Skip cards you can't read.")
+
+
+TILE_NOTE = " This is a crop of a bigger photo: skip any card cut off by the image edge."
 
 
 def _norm(name):
@@ -118,22 +123,48 @@ def set_total(setid):
     return _num(str(((tcgdex("sets/" + setid) or {}).get("cardCount") or {}).get("official", "")))
 
 
-def match(data, name, number, total=""):
-    """Tracked-set cards with this collector number, best first: name similarity, then
-    whether the printed set total agrees. Tolerates OCR slop: "181/167" -> 181,
-    "Greedentex" ~ "Greedent ex". Empty when nothing tracked has this name+number."""
+def match(data, name, number, total="", prefer=()):
+    """Tracked-set cards for a read, best first. The name is the reliable part of a read
+    (numbers get confused with HP on small/far cards), so: cards named like this, an
+    exact number hit wins outright; otherwise narrow to the set whose official total was
+    read (or the photo's majority set, `prefer`) and take the print nearest the read number
+    on the same side of the total (regular vs secret/IR). Tolerates OCR slop: "181/167",
+    "Greedentex" ~ "Greedent ex". Empty when nothing tracked has this name."""
     num, tot = _num(number), _num(total)
-    if not num:
-        return []
     want = _norm(name)
-    score = lambda nm: difflib.SequenceMatcher(None, want, _norm(nm)).ratio()
-    hits = [{"set": s["id"], "n": c["n"], "name": c["name"], "_s": score(c["name"])}
-            for s in data["sets"] for c in s["cards"] if c["n"].lstrip("0") == num]
-    hits = [h for h in hits if h["_s"] >= 0.8]
-    if tot and len(hits) > 1:
-        hits.sort(key=lambda h: set_total(h["set"]) != tot)
-    hits.sort(key=lambda h: -h["_s"])  # stable: total breaks name ties
-    return [{k: v for k, v in h.items() if k != "_s"} for h in hits]
+    cands = []
+    for s in data["sets"]:
+        for c in s["cards"]:
+            sc = difflib.SequenceMatcher(None, want, _norm(c["name"])).ratio()
+            if sc >= 0.8:
+                cands.append({"set": s["id"], "n": c["n"], "name": c["name"], "_s": sc})
+    if not cands:
+        return []
+    best = max(h["_s"] for h in cands)
+    cands = [h for h in cands if h["_s"] >= best - 0.05]
+    exact = [h for h in cands if num and h["n"].lstrip("0") == num]
+    if exact:
+        if tot and len(exact) > 1:
+            exact.sort(key=lambda h: set_total(h["set"]) != tot)
+        exact.sort(key=lambda h: -h["_s"])  # stable: total breaks name ties
+        pool = exact
+    else:
+        in_set = [h for h in cands if tot and set_total(h["set"]) == tot] or \
+                 [h for h in cands if h["set"] in prefer] or cands
+        n = int(num) if num else 0
+
+        # a read number past the set total means an IR/secret print, but only trust that
+        # when it lands within a few of a real one: a junk read must not promote a common
+        # to a $100 card
+        def is_secret(h):
+            st = int(set_total(h["set"]) or 0)
+            return bool(st) and int(_num(h["n"]) or 0) > st
+        secret = any(is_secret(h) and abs(int(_num(h["n"]) or 0) - n) <= 3 for h in in_set)
+
+        def key(h):
+            return (is_secret(h) != secret, abs(int(_num(h["n"]) or 0) - n))
+        pool = sorted(in_set, key=key)
+    return [{k: v for k, v in h.items() if k != "_s"} for h in pool]
 
 
 def lookup(name, number, total, finish):
@@ -154,10 +185,21 @@ def lookup(name, number, total, finish):
             "alts": len(briefs)}
 
 
-def resolve(data, c):
-    m = match(data, c["name"], c["number"], c.get("total", ""))
-    return {"read": c, "matches": m,
-            "ext": None if m else lookup(c["name"], c["number"], c.get("total", ""), c["finish"])}
+def resolve(data, cards):
+    """Match every card read from one photo. Piles are usually one set, so the set whose
+    official total was read most often breaks ties for the cards whose total was misread."""
+    totals = collections.Counter(_num(c.get("total", "")) for c in cards)
+    prefer = ()
+    for tot, _ in totals.most_common():
+        prefer = tuple(s["id"] for s in data["sets"] if tot and set_total(s["id"]) == tot)
+        if prefer:
+            break
+    out = []
+    for c in cards:
+        m = match(data, c["name"], c["number"], c.get("total", ""), prefer)
+        out.append({"read": c, "matches": m,
+                    "ext": None if m else lookup(c["name"], c["number"], c.get("total", ""), c["finish"])})
+    return out
 
 
 # Scans run on the homelab GPU (Ollama over Tailscale), which the TV also uses, so
@@ -184,15 +226,53 @@ def tv_busy():
     return f"TV is using the GPU ({active})" if active in TV_GPU_APPS else None
 
 
-def read_cards(img):
+def _read(img, tile=False):
     body = {"model": OLLAMA_MODEL, "stream": False, "think": False, "format": SCAN_SCHEMA,
             "keep_alive": "5m", "options": {"temperature": 0, "num_ctx": 8192},
-            "messages": [{"role": "user", "content": SCAN_PROMPT,
+            "messages": [{"role": "user", "content": SCAN_PROMPT + (TILE_NOTE if tile else ""),
                           "images": [base64.standard_b64encode(img).decode()]}]}
     req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", json.dumps(body).encode(),
                                  {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=600) as r:
         return json.loads(json.load(r)["message"]["content"])["cards"]
+
+
+def read_cards(img):
+    """Read a photo. A close-up or small spread reads fine whole; past 9 cards the numbers
+    get too small, so re-read in overlapping tiles about 3 cards wide (sized from the first
+    pass) and stitch: drop cards cut by a tile edge (a neighbour sees them whole), dedupe the
+    overlaps by position, and drop reads far off the median card size (clutter "cards")."""
+    cards = _read(img)
+    if len(cards) <= 9:
+        return cards
+    im = Image.open(io.BytesIO(img)).convert("RGB")
+    W, H = im.size
+    sizes = sorted(max((c["box"][2] - c["box"][0]) * W, (c["box"][3] - c["box"][1]) * H) / 1000
+                   for c in cards if len(c.get("box") or []) == 4)
+    card = sizes[len(sizes) // 2] if sizes else min(W, H) / 4
+    T, S = int(card * 3.2), int(card * 1.9)
+    starts = lambda n: sorted({*range(0, max(n - T, 0) + 1, S), max(n - T, 0)})
+    found = []
+    for y in starts(H):
+        for x in starts(W):
+            tile = im.crop((x, y, min(x + T, W), min(y + T, H)))
+            tw, th = tile.size
+            buf = io.BytesIO()
+            tile.save(buf, "JPEG", quality=90)
+            for c in _read(buf.getvalue(), tile=True):
+                b = c.get("box") or []
+                if len(b) != 4 or (b[0] < 8 and x) or (b[1] < 8 and y) or \
+                        (b[2] > 992 and x + tw < W) or (b[3] > 992 and y + th < H):
+                    continue
+                g = [x + b[0] * tw / 1000, y + b[1] * th / 1000, x + b[2] * tw / 1000, y + b[3] * th / 1000]
+                cx, cy, w, h = (g[0] + g[2]) / 2, (g[1] + g[3]) / 2, g[2] - g[0], g[3] - g[1]
+                if any(abs(cx - f[0]) < w / 2 and abs(cy - f[1]) < h / 2 for f, _ in found):
+                    continue
+                c["box"] = [round(g[0] / W * 1000), round(g[1] / H * 1000), round(g[2] / W * 1000), round(g[3] / H * 1000)]
+                found.append(((cx, cy, max(w, h)), c))
+    big = sorted(f[2] for f, _ in found)
+    med = big[len(big) // 2] if big else card
+    return [c for f, c in found if 0.6 < f[2] / med < 1.6]
 
 
 def scan_worker():
@@ -215,7 +295,7 @@ def scan_worker():
                 got = read_cards(f.read())
             with open(DATA_FILE) as f:
                 data = json.load(f)
-            res = {"status": "done", "cards": [resolve(data, c) for c in got]}
+            res = {"status": "done", "cards": resolve(data, got)}
         except Exception as e:  # Ollama down/garbled: keep the photo, retry in a minute
             with jobs_lock:
                 JOBS[jid]["why"] = f"homelab model unavailable ({type(e).__name__}), retrying"
@@ -237,8 +317,8 @@ def scan():
     if request.headers.get("Authorization", "") != f"Bearer {EDIT_TOKEN}":
         return jsonify(error="unauthorized"), 401
     img = request.get_data()
-    if not img or not (request.content_type or "").startswith("image/") or len(img) > 8_000_000:
-        return jsonify(error="send one image ≤8MB as the request body"), 400
+    if not img or not (request.content_type or "").startswith("image/") or len(img) > 12_000_000:
+        return jsonify(error="send one image ≤12MB as the request body"), 400
     jid = f"{time.time():.6f}-{uuid.uuid4().hex[:6]}"  # sortable = FIFO
     with open(os.path.join(SCAN_DIR, jid + ".jpg"), "wb") as f:
         f.write(img)

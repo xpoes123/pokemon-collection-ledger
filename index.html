@@ -354,10 +354,10 @@ function findByNum(s,raw){raw=(raw||"").trim();if(!raw)return null;
   return s.cards.find(c=>String(c.n)===raw||(!isNaN(n)&&Number(c.n)===n))||null;}
 
 let siftPrefill="";
-// downscale to ≤2600px JPEG (spreads need the resolution: 11/36 cards read at 1280px vs
+// cap at 4096px JPEG (≈ phone native; spreads need the resolution: 11/36 cards read at 1280px vs
 // 35/36 at 2600), queue it on the server, then poll until the homelab GPU gets to it.
 function uploadScan(file){return createImageBitmap(file).then(bm=>{
-  const k=Math.min(1,2600/Math.max(bm.width,bm.height)),c=document.createElement("canvas");
+  const k=Math.min(1,4096/Math.max(bm.width,bm.height)),c=document.createElement("canvas");
   c.width=bm.width*k;c.height=bm.height*k;c.getContext("2d").drawImage(bm,0,0,c.width,c.height);
   return new Promise(ok=>c.toBlob(ok,"image/jpeg",.85));
 }).then(b=>fetch("api/scan",{method:"POST",headers:{"Content-Type":"image/jpeg","Authorization":"Bearer "+TOKEN},body:b}))
@@ -659,6 +659,10 @@ Promise.all([
   document.getElementById("incomplete").onchange=render;
   window.onhashchange=()=>{const h=location.hash.slice(1);
     if(h&&h!==active&&ids.includes(h)){active=h;render();}};
+  // ?job=<id> pulls an already-scanned photo into this browser's batch (e.g. a re-run sent as a link)
+  const j=new URLSearchParams(location.search).get("job");
+  if(j&&!BULK.pending.includes(j)&&!BULK.photos.some(p=>p.id===j)){BULK.pending.push(j);saveBulk();}
+  history.replaceState(null,"",location.pathname+location.hash);
   BULK.pending.forEach(watchJob);
   render();
 });
