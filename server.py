@@ -191,16 +191,23 @@ TILE_NOTE = " This is a crop of a bigger photo: skip any card cut off by the ima
 # answer (no finish/box) — half the output tokens. Measured on a real 12-card batch:
 # 25s -> 8.7s with this + 3 reads in flight, same names, more numbers right than smaller crops.
 # (Benchmarks with the model already loaded; see OLLAMA_SLOT_MODEL for the reload trap.)
-SLOT_SCHEMA = {"type": "object", "additionalProperties": False,
-               "required": ["name", "number", "total", "full_art", "grader", "grade"],
-               "properties": {k: {"type": "boolean" if k == "full_art" else "string"}
-                              for k in ("name", "number", "total", "full_art", "grader", "grade")}}
-SLOT_PROMPT = ("One Pokémon TCG card (or graded slab) is in the middle of this photo; ignore slivers "
-               "of neighbouring cards at the edges. name: exactly as printed. number/total: the "
-               "collector number printed small in the bottom-left corner (NOT the HP), split at the "
-               "slash (\"070/217\" -> number \"070\", total \"217\"). full_art: true if the artwork "
-               "covers the whole card. grader/grade: the label's company (PSA, BGS, CGC, TAG) and grade "
-               "if it's in a graded slab, else empty. Empty name if there's no card.")
+def slot_schema(slabs):
+    keys = ("name", "number", "total", "full_art") + (("grader", "grade") if slabs else ())
+    return {"type": "object", "additionalProperties": False, "required": list(keys),
+            "properties": {k: {"type": "boolean" if k == "full_art" else "string"} for k in keys}}
+
+
+# No concrete example numbers: when it can't read the number the model copied the example
+# ("070/217") onto cards from other sets. Slabs are only asked about on the single-card layout
+# (on the grid, two plain cards came back as "PSA 10" / "none none").
+SLOT_PROMPT = ("Pokémon TCG card photo, one slot of a sorting grid. Report only the card closest "
+               "to the centre; ignore other cards at the edges. name: exactly as printed at the top "
+               "(empty if the name is cut off or unreadable). number/total: the small collector "
+               "number in the bottom-left corner, NNN/TTT, split at the slash (NOT the HP); leave "
+               "both empty if you can't read it, never guess. full_art: true if the artwork covers "
+               "the whole card.")
+SLAB_NOTE = (" If the card is sealed in a graded slab: grader is the label's company (PSA, BGS, "
+             "CGC, TAG) and grade its grade; otherwise both empty.")
 SLOT_PARALLEL = 3
 
 
@@ -351,17 +358,20 @@ def tv_busy():
     return f"TV is using the GPU ({active})" if active in TV_GPU_APPS else None
 
 
-def _read(img, note="", slot=False):
+def _read(img, note="", slot=False, slabs=False):
     body = {"model": OLLAMA_SLOT_MODEL if slot else OLLAMA_MODEL, "stream": False, "think": False,
-            "format": SLOT_SCHEMA if slot else SCAN_SCHEMA,
+            "format": slot_schema(slabs) if slot else SCAN_SCHEMA,
             "keep_alive": "30m", "options": {"temperature": 0, "num_ctx": OLLAMA_NUM_CTX},
-            "messages": [{"role": "user", "content": SLOT_PROMPT if slot else SCAN_PROMPT + note,
+            "messages": [{"role": "user", "content": SLOT_PROMPT + (SLAB_NOTE if slabs else "") if slot else SCAN_PROMPT + note,
                           "images": [base64.standard_b64encode(img).decode()]}]}
     req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", json.dumps(body).encode(),
                                  {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=600) as r:
         out = json.loads(json.load(r)["message"]["content"])
     if slot:
+        out.setdefault("grader", ""), out.setdefault("grade", "")
+        if out["grader"] not in ("PSA", "BGS", "CGC", "TAG"):  # "none", "N/A", ...
+            out["grader"] = out["grade"] = ""
         return [{**out, "finish": "normal"}] if out.get("name") else []
     return out["cards"]
 
@@ -429,11 +439,12 @@ def scan_worker():
                     res = {"status": "done", "cards": resolve(data, read_cards(f.read()))}
             else:  # station batch: one crop per occupied grid slot, read as a single card
                 with open(path) as f:
-                    slots = json.load(f)["slots"]
+                    job = json.load(f)
+                slots, slabs = job["slots"], bool(job.get("slabs"))
                 reads, empty = [], []
 
                 def one(sl):
-                    got = _read(base64.b64decode(sl["img"]), slot=True)
+                    got = _read(base64.b64decode(sl["img"]), slot=True, slabs=slabs)
                     with jobs_lock:
                         (reads if got else empty).append((sl["slot"], got[0] if got else None))
                         mine, gone = list(reads), [i for i, _ in empty]
@@ -476,7 +487,7 @@ def scan():
                 not all(isinstance(x, dict) and isinstance(x.get("slot"), int) and isinstance(x.get("img"), str) for x in slots):
             return jsonify(error="need {slots: [{slot, img}]} with 1-12 slots"), 400
         with open(os.path.join(SCAN_DIR, jid + ".slots.json"), "w") as f:
-            json.dump({"slots": slots}, f)
+            json.dump({"slots": slots, "slabs": bool((request.get_json(silent=True) or {}).get("slabs"))}, f)
     elif not body or not (request.content_type or "").startswith("image/") or len(body) > 12_000_000:
         return jsonify(error="send one image ≤12MB as the request body"), 400
     else:

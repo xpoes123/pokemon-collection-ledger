@@ -495,7 +495,7 @@ function decide(r,claimed){
 }
 // server slot result -> {card, v, grade, price, ok, cands}
 function slotCard(x){
-  const g=x.read.grader?`${x.read.grader} ${x.read.grade}`.trim():"";
+  const g=/^(PSA|BGS|CGC|TAG)$/.test(x.read.grader||"")?`${x.read.grader} ${x.read.grade}`.trim():"";
   const cands=x.matches.map(m=>{const c=findCard(m.set,m.n);return c&&{set:m.set,n:m.n,name:c.name,img:imgsrc(c)};}).filter(Boolean);
   if(x.ext) cands.push({id:x.ext.id,name:x.ext.name,n:x.ext.n,set_name:x.ext.set_name,img:x.ext.img&&x.ext.img+"/low.webp",price:x.ext.price});
   return {read:x.read,grade:g,cands,ok:x.sure,card:cands[0]||null};}
@@ -523,7 +523,9 @@ function captureBatch(manual){
     rects:stSlots.map(sl=>[sl.rect[0]/full.width,sl.rect[1]/full.height,sl.rect[2]/full.width,sl.rect[3]/full.height]),
     todo:todo.map(([,i])=>i), res:{}, state:"sending", finish:ST.finish};
   const slots=todo.map(([sl,i])=>{
-    const [x,y,w,h]=sl.rect, m=0.1*w, cx=Math.max(0,x-m), cy=Math.max(0,y-m);
+    // generous margin: cards rarely sit exactly in their box, and a crop that cuts the name
+    // off makes the model guess; it's told to report only the card nearest the centre
+    const [x,y,w,h]=sl.rect, m=0.25*w, cx=Math.max(0,x-m), cy=Math.max(0,y-m);
     const cw=Math.min(full.width,x+w+m)-cx, ch=Math.min(full.height,y+h+m)-cy, k=Math.min(1,1000/ch);
     const c=document.createElement("canvas"); c.width=cw*k; c.height=ch*k;
     c.getContext("2d").drawImage(full,cx,cy,cw,ch,0,0,c.width,c.height);
@@ -534,7 +536,7 @@ function captureBatch(manual){
       if(!(r&&r.picked)){b.res[x.slot]=slotCard(x);b.res[x.slot].finish=b.finish;}}
     for(const i of j.empty||[]) b.res[i]={empty:true};
     settleAll(); drawStation();};
-  fetch("api/scan",{method:"POST",headers:authHdr(),body:JSON.stringify({slots})})
+  fetch("api/scan",{method:"POST",headers:authHdr(),body:JSON.stringify({slots,slabs:ST.layout==="1"})})
     .then(r=>{if(r.status===401){canEdit=false;throw new Error("password rejected");}return r.json();})
     .then(j=>{if(j.error)throw new Error(j.error); b.state="reading";
       return pollScan(j.id,w=>{b.why=w.status==="running"?"":waitText(w);apply(w);});})
