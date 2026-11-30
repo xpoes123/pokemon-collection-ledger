@@ -1,0 +1,7 @@
+[Unit]
+Description=Refresh Pokemon card prices in data.json from tcgdex
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/pokemon
+ExecStart=/opt/pokemon/venv/bin/python /opt/pokemon/refresh.py

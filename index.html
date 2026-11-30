@@ -333,9 +333,19 @@ function findByNum(s,raw){raw=(raw||"").trim();if(!raw)return null;
   const n=Number(raw);
   return s.cards.find(c=>String(c.n)===raw||(!isNaN(n)&&Number(c.n)===n))||null;}
 
+let siftPrefill="";
+// downscale to ≤1280px JPEG (phone photos are huge), then let the server read it
+function scanCard(file){return createImageBitmap(file).then(bm=>{
+  const k=Math.min(1,1280/Math.max(bm.width,bm.height)),c=document.createElement("canvas");
+  c.width=bm.width*k;c.height=bm.height*k;c.getContext("2d").drawImage(bm,0,0,c.width,c.height);
+  return new Promise(ok=>c.toBlob(ok,"image/jpeg",.85));
+}).then(b=>fetch("api/scan",{method:"POST",headers:{"Content-Type":"image/jpeg","Authorization":"Bearer "+TOKEN},body:b}))
+  .then(r=>r.json());}
+
 function siftEl(s){
   const wrap=document.createElement("div"); wrap.className="sift";
   wrap.innerHTML=`<input inputmode="numeric" autocomplete="off" placeholder="type card #…" aria-label="card number">
+    ${canEdit?`<label class="sift-btn">📷 Scan<input type="file" accept="image/*" capture="environment" hidden></label>`:""}
     <div class="sift-res"></div>
     <div class="sift-hint">Enter a number → tells you if it's a duplicate.${canEdit?" Tap a variant to mark it owned.":""}</div>`;
   const input=wrap.querySelector("input"), res=wrap.querySelector(".sift-res");
@@ -360,6 +370,18 @@ function siftEl(s){
     }
   }
   input.oninput=show;
+  const cam=wrap.querySelector("input[type=file]");
+  if(cam) cam.onchange=()=>{const f=cam.files[0];if(!f)return;
+    res.innerHTML=`<div class="sift-verdict none">reading card…</div>`;
+    scanCard(f).then(r=>{
+      if(r.error){res.innerHTML=`<div class="sift-verdict none">${r.error}</div>`;return;}
+      const m=r.matches.find(h=>h.set===s.id)||r.matches[0];
+      if(!m){res.innerHTML=`<div class="sift-verdict none">Read “${r.read.name} #${r.read.number}”: not in any tracked set</div>`;return;}
+      if(m.set===s.id){input.value=m.n;show();}
+      else{siftPrefill=m.n;setActive(m.set);}
+    }).catch(()=>{res.innerHTML=`<div class="sift-verdict none">⚠ scan failed</div>`;});
+    cam.value="";};
+  if(siftPrefill){input.value=siftPrefill;siftPrefill="";setTimeout(show,0);}
   input.onkeydown=e=>{if(e.key==="Enter"){show();input.select();}};
   // focus for rapid entry, but don't yank focus off the search box on a re-render
   setTimeout(()=>{if(document.activeElement.tagName!=="INPUT")input.focus();},0);
