@@ -113,6 +113,7 @@ OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3.5:9b")  # 40/40 singles, 35
 TV_ROUTER_URL = os.environ.get("TV_ROUTER_URL", "http://100.67.232.59:7790")
 TV_GPU_APPS = {"wall", "youtube", "ambient", "news"}  # same list as finance/app/local_llm.py
 SCAN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scans")
+DONE_DIR = os.path.join(SCAN_DIR, "done")
 JOBS = {}   # id -> {"status": queued|done|error, "why": str, "cards": [...]}
 # ponytail: jobs live in memory + photos on disk; a restart re-queues the photos still on
 # disk but forgets finished results (the page keeps those). One worker = one photo at a time.
@@ -168,7 +169,12 @@ def scan_worker():
             continue
         with jobs_lock:
             JOBS[jid] = res
-        os.remove(path)
+        # keep the last 200 photos + what was read, for checking misreads (~1MB each)
+        os.replace(path, os.path.join(DONE_DIR, jid + ".jpg"))
+        with open(os.path.join(DONE_DIR, jid + ".json"), "w") as f:
+            json.dump(res["cards"], f)
+        for old in sorted(os.listdir(DONE_DIR))[:-400]:
+            os.remove(os.path.join(DONE_DIR, old))
 
 
 @app.post("/api/scan")
@@ -197,7 +203,7 @@ def scan_status(jid):
     return jsonify(**job, ahead=ahead)
 
 
-os.makedirs(SCAN_DIR, exist_ok=True)
+os.makedirs(DONE_DIR, exist_ok=True)
 for fn in os.listdir(SCAN_DIR):  # re-queue photos left over from before a restart
     if fn.endswith(".jpg"):
         JOBS[fn[:-4]] = {"status": "queued", "why": ""}
