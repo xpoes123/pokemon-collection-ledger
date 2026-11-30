@@ -503,8 +503,14 @@ def scan_status(jid):
     with jobs_lock:
         job = JOBS.get(jid)
         ahead = sum(1 for j, v in JOBS.items() if v["status"] == "queued" and j < jid)
-    if job is None:
-        return jsonify(error="unknown job"), 404
+    if job is None:  # finished before a restart: the result is still on disk
+        done = os.path.join(DONE_DIR, os.path.basename(jid) + ".json")
+        if not os.path.exists(done):
+            return jsonify(error="unknown job"), 404
+        with open(done) as f:
+            out = json.load(f)
+        slots = os.path.exists(os.path.join(DONE_DIR, os.path.basename(jid) + ".slots.json"))
+        return jsonify(status="done", ahead=0, **({"slots": out} if slots else {"cards": out}))
     return jsonify(**job, ahead=ahead)
 
 
