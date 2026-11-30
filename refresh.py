@@ -7,7 +7,7 @@ to data.json's extra_prices so this job never writes state.json under the live s
 
 Run: python3 refresh.py   (pokemon-refresh.timer, daily)
 """
-import json, os, tempfile, datetime
+import json, os, tempfile, datetime, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from build import fetch, price_for
 
@@ -66,6 +66,10 @@ def main():
     os.chmod(tmp, 0o644)  # mkstemp is 0600; Caddy serves this file
     os.replace(tmp, DATA)
     missed = sum(p is None for p in res + pfres)
+    try:  # today's history row for the growth chart (server owns state.json)
+        urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:7788/api/value/snapshot", method="POST"), timeout=60)
+    except OSError as e:
+        print("snapshot failed:", e)
     print(f"refreshed {len(jobs)} cards + {len(pf)} portfolio, {changed} prices changed, {missed} fetch misses")
 
 
