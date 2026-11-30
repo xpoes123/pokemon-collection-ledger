@@ -617,7 +617,7 @@ function sendBatch(full,G,todo){
     c.getContext("2d").drawImage(full,cx,cy,cw,ch,0,0,c.width,c.height);
     return {slot:i,img:c.toDataURL("image/jpeg",0.9).split(",")[1]};});
   stBatches.push(b); stShown=null; saveBatches(); drawStation();
-  fetch("api/scan",{method:"POST",headers:authHdr(),body:JSON.stringify({slots,slabs:ST.layout==="1",mixed:ST.sets==="mixed",lock:ST.lock||""})})
+  fetch("api/scan",{method:"POST",headers:authHdr(),body:JSON.stringify({slots,slabs:ST.layout==="1",mixed:ST.sets==="mixed",lock:ST.lock||"",finish:ST.finish})})
     .then(r=>{if(r.status===401){canEdit=false;throw new Error("password rejected");}return r.json();})
     .then(j=>{if(j.error)throw new Error(j.error); b.state="reading"; b.jid=j.id; saveBatches(); watchBatch(b);})
     .catch(e=>{b.state="error";stMsg="⚠ "+e.message+(canEdit?"":" — re-enter it");
