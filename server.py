@@ -426,6 +426,12 @@ def resolve(data, cards, prefer=None):
         # a cut-off Beautifly); a total no set has ('/099') is just a misread digit
         tot_ok = bool(m) and (not tot or set_total(m[0]["set"]) == tot or
                               not any(set_total(st["id"]) == tot for st in data["sets"]))
+        # ...and a total one digit off another set that also has this card is a near-miss for
+        # it: a 30th Celebration Tropius read '/129' (30th = 128) in a Pitch Black batch
+        near = lambda a, b: bool(a and b) and len(a) == len(b) and sum(x != y for x, y in zip(a, b)) == 1
+        if tot_ok and tot and m and any(near(tot, set_total(h["set"])) and h["set"] != m[0]["set"]
+                                        for h in _cands(data, c["name"]) if h["_s"] >= 0.85):
+            tot_ok = False
         sure = bool(m) and tot_ok and \
             (_num(m[0]["n"]) == _num(c["number"]) or _norm(m[0]["name"]) == _norm(c["name"]) and len(twins) == 1) or \
             bool(ext) and ext["sure"]
