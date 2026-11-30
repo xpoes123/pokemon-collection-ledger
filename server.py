@@ -764,7 +764,8 @@ def scan():
         with open(os.path.join(SCAN_DIR, jid + ".slots.json"), "w") as f:
             js = request.get_json(silent=True) or {}
             json.dump({"slots": slots, "slabs": bool(js.get("slabs")), "mixed": bool(js.get("mixed")),
-                       "lock": str(js.get("lock") or "")[:20]}, f)
+                       "lock": str(js.get("lock") or "")[:20],
+                       "finish": str(js.get("finish") or "")[:10]}, f)   # kept for audits (normal vs reverse batch)
     elif not body or not (request.content_type or "").startswith("image/") or len(body) > 12_000_000:
         return jsonify(error="send one image ≤12MB as the request body"), 400
     else:
