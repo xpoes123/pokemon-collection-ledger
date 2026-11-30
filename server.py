@@ -530,8 +530,11 @@ def apply_art(data, c, r):
     if not c.get("_img") or not r["matches"]:
         return r
     cards = {(s["id"], x["n"]): x for s in data["sets"] for x in s["cards"]}
-    prints = [(h["set"], cards[(h["set"], h["n"])]) for h in _cands(data, c["name"])
-              if h["_s"] >= 0.85 and (h["set"], h["n"]) in cards]
+    cands = _cands(data, c["name"])
+    best_s = max((h["_s"] for h in cands), default=0)
+    # relative, not a fixed bar: a garbled read ("No. Zeroark EX") scores every N's Zoroark ~0.82
+    prints = [(h["set"], cards[(h["set"], h["n"])]) for h in cands
+              if h["_s"] >= best_s - 0.1 and (h["set"], h["n"]) in cards]
     if len(prints) < 2:
         return r
     sc = art_scores(c["_img"], prints)
