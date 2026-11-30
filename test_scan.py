@@ -91,3 +91,9 @@ h = server.hits_only({"sets": [{"id": "x", "cards": [{"n": "022", "name": "Reshi
 assert [c["n"] for c in h["sets"][0]["cards"]] == ["167"]
 print("ok hits only")
 
+# growth excludes new cards: day 2 adds a $50 card and the held card goes 10 -> 11
+rows = server.series([{"date": "d1", "total_usd": 10, "items": {"a": 10}},
+                      {"date": "d2", "total_usd": 61, "items": {"a": 11, "b": 50}}])
+assert rows[1]["added_usd"] == 50 and rows[1]["market_change_usd"] == 1 and rows[1]["cum_return_pct"] == 10, rows
+print("ok growth series")
+

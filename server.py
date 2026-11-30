@@ -67,7 +67,7 @@ def worth(data, state):
     owned = state["owned"]
     is_owned = lambda sid, c, v: owned.get(f"{sid}|{c['n']}|{v}", c["owned"].get(v, False))
     cards = {(s["id"], c["n"]): c for s in data["sets"] for c in s["cards"]}
-    sets, gown = [], 0.0
+    sets, gown, items = [], 0.0, {}
     for s in data["sets"]:
         own = need = 0.0
         for c in s["cards"]:
@@ -75,6 +75,7 @@ def worth(data, state):
                 p = c["prices"].get(v) or 0
                 if is_owned(s["id"], c, v):
                     own += p
+                    items[f"{s['id']}|{c['n']}|{v}"] = p
                 else:
                     need += p
         sets.append({"name": s["name"], "owned_value": round(own, 2), "cost_to_finish": round(need, 2)})
@@ -84,6 +85,7 @@ def worth(data, state):
         tc = cards.get((c.get("id"), c.get("n")))
         counted = bool(tc) and any(is_owned(c["id"], tc, v) for v in tc["variants"])
         pf.append({"name": c["name"], "grade": c.get("rarity"), "price_usd": 0 if counted else c.get("price") or 0})
+        items[f"pf|{c.get('id')}|{c.get('n')}|{c['name']}|{c.get('rarity')}"] = pf[-1]["price_usd"]
     xp = data.get("extra_prices", {})
     for e in state["extras"]:
         price = (xp.get(f"{e.get('card')}|{e.get('v')}") if not e.get("grade") else None) or e.get("price") or 0
@@ -91,9 +93,56 @@ def worth(data, state):
         if e.get("grade") and tc and is_owned(e["set"], tc, e.get("v")):
             price = max(price - (tc["prices"].get(e.get("v")) or 0), 0)
         pf.append({"name": e["name"], "grade": e.get("grade") or "raw", "price_usd": round(price, 2)})
+        items["x|" + e.get("id", "")] = pf[-1]["price_usd"]
     pf_total = sum(c["price_usd"] for c in pf)
     return {"as_of": data.get("prices_as_of"), "total_usd": round(gown + pf_total, 2),
-            "sets": sets, "portfolio": pf, "portfolio_total_usd": round(pf_total, 2)}
+            "sets": sets, "portfolio": pf, "portfolio_total_usd": round(pf_total, 2), "_items": items}
+
+
+HISTORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "history.json")
+
+
+def series(rows):
+    """Daily value with the growth split out: a day's return only counts cards held the day
+    before (price moves), so cards added that day show up as added_usd, not as gain."""
+    out, cum, prev = [], 1.0, None
+    for r in rows:
+        it = r["items"]
+        row = {"date": r["date"], "total_usd": r["total_usd"], "added_usd": 0.0, "removed_usd": 0.0,
+               "market_change_usd": 0.0, "daily_return_pct": 0.0}
+        if prev:
+            held = it.keys() & prev.keys()
+            before, after = sum(prev[k] for k in held), sum(it[k] for k in held)
+            row["added_usd"] = round(sum(v for k, v in it.items() if k not in prev), 2)
+            row["removed_usd"] = round(sum(v for k, v in prev.items() if k not in it), 2)
+            row["market_change_usd"] = round(after - before, 2)
+            if before:
+                row["daily_return_pct"] = round((after / before - 1) * 100, 3)
+                cum *= after / before
+        row["cum_return_pct"] = round((cum - 1) * 100, 3)
+        out.append(row)
+        prev = it
+    return out
+
+
+def snapshot():
+    """Today's per-card values (run after the nightly price refresh). One row per day."""
+    with open(DATA_FILE) as f:
+        data = json.load(f)
+    w = worth(data, load())
+    try:
+        with open(HISTORY_FILE) as f:
+            rows = json.load(f)
+    except (FileNotFoundError, ValueError):
+        rows = []
+    today = time.strftime("%Y-%m-%d")
+    # ponytail: ~1.8k keys/day, ~25MB/yr of JSON; thin old rows to weekly if it ever matters
+    rows = [r for r in rows if r["date"] != today] + [{"date": today, "total_usd": w["total_usd"], "items": w["_items"]}]
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(HISTORY_FILE))
+    with os.fdopen(fd, "w") as f:
+        json.dump(rows, f)
+    os.replace(tmp, HISTORY_FILE)
+    return rows
 
 
 @app.get("/api/value")
@@ -101,7 +150,27 @@ def get_value():
     """finance reads total_usd daily."""
     with open(DATA_FILE) as f:
         data = json.load(f)
-    return jsonify(worth(data, load()))
+    w = worth(data, load())
+    w.pop("_items")
+    return jsonify(w)
+
+
+@app.get("/api/value/history")
+def value_history():
+    """Daily total + growth without new cards: [{date, total_usd, added_usd, removed_usd,
+    market_change_usd, daily_return_pct, cum_return_pct}]. Rows start the day tracking began."""
+    try:
+        with open(HISTORY_FILE) as f:
+            rows = json.load(f)
+    except (FileNotFoundError, ValueError):
+        rows = []
+    return jsonify(series(rows))
+
+
+@app.post("/api/value/snapshot")
+def value_snapshot():
+    """The nightly refresh calls this after new prices land; idempotent per day."""
+    return jsonify(series(snapshot())[-1])
 
 
 @app.get("/api/search")
