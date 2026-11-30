@@ -67,18 +67,26 @@ def worth(data, state):
     owned = state["owned"]
     is_owned = lambda sid, c, v: owned.get(f"{sid}|{c['n']}|{v}", c["owned"].get(v, False))
     cards = {(s["id"], c["n"]): c for s in data["sets"] for c in s["cards"]}
-    sets, gown, items = [], 0.0, {}
+    img = lambda u: (u if u.startswith("http") else "https://pokemon.djiang.xyz/" + u) if u else None
+    sets, gown, items, held = [], 0.0, {}, []
     for s in data["sets"]:
         own = need = 0.0
+        have = total = 0
         for c in s["cards"]:
             for v in c["variants"]:
                 p = c["prices"].get(v) or 0
+                total += 1
                 if is_owned(s["id"], c, v):
                     own += p
+                    have += 1
                     items[f"{s['id']}|{c['n']}|{v}"] = p
+                    held.append({"name": c.get("name", ""), "set": s.get("name", ""), "n": c["n"], "variant": v,
+                                 "rarity": c.get("rarity", ""), "grade": "raw", "price_usd": p,
+                                 "img": img(c.get("img")) and (img(c["img"]) + ("" if c["img"].startswith("img/") else "/low.webp"))})
                 else:
                     need += p
-        sets.append({"name": s["name"], "owned_value": round(own, 2), "cost_to_finish": round(need, 2)})
+        sets.append({"name": s.get("name", s["id"]), "code": s.get("code", ""), "owned_value": round(own, 2), "cost_to_finish": round(need, 2),
+                     "owned_count": have, "total_count": total, "complete_pct": round(have / total * 100, 1) if total else 0})
         gown += own
     pf = []
     for c in data.get("portfolio", []):
@@ -95,8 +103,14 @@ def worth(data, state):
         pf.append({"name": e["name"], "grade": e.get("grade") or "raw", "price_usd": round(price, 2)})
         items["x|" + e.get("id", "")] = pf[-1]["price_usd"]
     pf_total = sum(c["price_usd"] for c in pf)
+    graded = sum(c["price_usd"] for c in pf if (c.get("grade") or "").split(" ")[0] in ("PSA", "CGC", "BGS", "TAG"))
+    top = sorted(held + [{**c, "set": "", "img": None} for c in pf if c["price_usd"]], key=lambda c: -c["price_usd"])[:25]
     return {"as_of": data.get("prices_as_of"), "total_usd": round(gown + pf_total, 2),
-            "sets": sets, "portfolio": pf, "portfolio_total_usd": round(pf_total, 2), "_items": items}
+            "sets": sets, "portfolio": pf, "portfolio_total_usd": round(pf_total, 2),
+            # additive fields for finance's detail view
+            "breakdown": {"master_sets_usd": round(gown, 2), "graded_usd": round(graded, 2),
+                          "other_singles_usd": round(pf_total - graded, 2)},
+            "cards_owned": len(held) + sum(1 for c in pf if c["price_usd"]), "top_cards": top, "_items": items}
 
 
 HISTORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "history.json")
