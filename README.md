@@ -116,6 +116,9 @@ with Nintendo / The Pokémon Company.
 - `GET /api/value`: public JSON, `total_usd` = the page's "Collection worth" (owned set
   cards + chase portfolio), plus per-set and portfolio breakdowns. The finance hub
   snapshots this daily.
-- `POST /api/scan`: card photo as the body (editors only) → Claude reads the name and
-  collector number → matching cards. Shows up as 📷 Scan in Sift mode. Needs
-  `ANTHROPIC_API_KEY` in `.env`.
+- `POST /api/scan` + `GET /api/scan/<id>`: a queue of card photos (editors only).
+  The homelab's Ollama (`qwen3.5:9b` on the 2080 Ti, over Tailscale) reads each card's name,
+  number and finish, and the photo is matched to cards. It waits while the TV has the GPU
+  (same check as finance). Used by 📷 Scan in Sift mode and the 📷 Bulk Scan page
+  (multi-photo upload, sorted into new vs dupes). Override with `OLLAMA_URL`,
+  `OLLAMA_MODEL`, `TV_ROUTER_URL`.

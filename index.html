@@ -346,13 +346,21 @@ function findByNum(s,raw){raw=(raw||"").trim();if(!raw)return null;
   return s.cards.find(c=>String(c.n)===raw||(!isNaN(n)&&Number(c.n)===n))||null;}
 
 let siftPrefill="";
-// downscale to ≤1280px JPEG (phone photos are huge), then let the server read it
-function scanCard(file){return createImageBitmap(file).then(bm=>{
-  const k=Math.min(1,1280/Math.max(bm.width,bm.height)),c=document.createElement("canvas");
+// downscale to ≤2600px JPEG (spreads need the resolution: 11/36 cards read at 1280px vs
+// 35/36 at 2600), queue it on the server, then poll until the homelab GPU gets to it.
+function uploadScan(file){return createImageBitmap(file).then(bm=>{
+  const k=Math.min(1,2600/Math.max(bm.width,bm.height)),c=document.createElement("canvas");
   c.width=bm.width*k;c.height=bm.height*k;c.getContext("2d").drawImage(bm,0,0,c.width,c.height);
   return new Promise(ok=>c.toBlob(ok,"image/jpeg",.85));
 }).then(b=>fetch("api/scan",{method:"POST",headers:{"Content-Type":"image/jpeg","Authorization":"Bearer "+TOKEN},body:b}))
-  .then(r=>r.json());}
+  .then(r=>r.json()).then(r=>{if(r.error)throw new Error(r.error);return r.id;});}
+// resolves with the finished job; onWait(job) fires while it's still queued
+function pollScan(id,onWait){return new Promise((ok,bad)=>{const tick=()=>
+  fetch("api/scan/"+id,{cache:"no-store"}).then(r=>r.json()).then(j=>{
+    if(j.status==="done")ok(j);else if(j.error)bad(new Error(j.error));
+    else{onWait&&onWait(j);setTimeout(tick,4000);}}).catch(()=>setTimeout(tick,15000));tick();});}
+const waitText=j=>j.why||(j.ahead?`${j.ahead} photo${j.ahead>1?"s":""} ahead`:"reading…");
+const scanCard=(file,onWait)=>uploadScan(file).then(id=>pollScan(id,onWait));
 
 function siftEl(s){
   const wrap=document.createElement("div"); wrap.className="sift";
@@ -385,7 +393,7 @@ function siftEl(s){
   const cam=wrap.querySelector("input[type=file]");
   if(cam) cam.onchange=()=>{const f=cam.files[0];if(!f)return;
     res.innerHTML=`<div class="sift-verdict none">reading card…</div>`;
-    scanCard(f).then(r=>{
+    scanCard(f,j=>{res.innerHTML=`<div class="sift-verdict none">⏳ ${waitText(j)}</div>`;}).then(r=>{
       if(r.error){res.innerHTML=`<div class="sift-verdict none">${r.error}</div>`;return;}
       const x=r.cards[0];
       if(!x){res.innerHTML=`<div class="sift-verdict none">No card found in that photo</div>`;return;}
@@ -393,7 +401,7 @@ function siftEl(s){
       if(!m){res.innerHTML=`<div class="sift-verdict none">Read “${x.read.name} #${x.read.number}”: not in any tracked set</div>`;return;}
       if(m.set===s.id){input.value=m.n;show();}
       else{siftPrefill=m.n;setActive(m.set);}
-    }).catch(()=>{res.innerHTML=`<div class="sift-verdict none">⚠ scan failed</div>`;});
+    }).catch(e=>{res.innerHTML=`<div class="sift-verdict none">⚠ ${e.message||"scan failed"}</div>`;});
     cam.value="";};
   if(siftPrefill){input.value=siftPrefill;siftPrefill="";setTimeout(show,0);}
   input.onkeydown=e=>{if(e.key==="Enter"){show();input.select();}};
@@ -405,10 +413,10 @@ function siftEl(s){
 // Bulk scan: photo a pile (many photos, many cards per photo) → every card matched,
 // sorted by set + number, and split into NEW (goes in the binder) vs DUP (bulk box).
 // The batch lives in localStorage so a reload mid-pile doesn't lose it.
-const BULK=(()=>{try{return JSON.parse(localStorage.getItem("pkmn-bulk"))||{items:[],miss:[]};}
-  catch(e){return{items:[],miss:[]};}})();
+const BULK=(()=>{try{return JSON.parse(localStorage.getItem("pkmn-bulk"))||{};}catch(e){return{};}})();
+BULK.items=BULK.items||[];BULK.miss=BULK.miss||[];BULK.pending=BULK.pending||[];
 const saveBulk=()=>{try{localStorage.setItem("pkmn-bulk",JSON.stringify(BULK));}catch(e){}};
-let bulkFilter="all", bulkBusy=0, bulkDone=0, bulkTotal=0;
+let bulkFilter="all", bulkUploading=0, bulkWhy="";
 const findCard=(sid,n)=>{const st=DATA.sets.find(x=>x.id===sid);return st&&st.cards.find(c=>c.n===n);};
 function finishToVariant(c,f){
   if(c.variants.includes("ex")) return "ex";
@@ -419,17 +427,19 @@ function addScan(r){
   for(const x of r.cards||[]){
     const m=x.matches[0], c=m&&findCard(m.set,m.n);
     if(!c){BULK.miss.push(`${x.read.name} #${x.read.number}`);continue;}
-    BULK.items.push({set:m.set,n:m.n,v:finishToVariant(c,x.read.finish),alts:x.matches.length});}
-  saveBulk();}
+    BULK.items.push({set:m.set,n:m.n,v:finishToVariant(c,x.read.finish),alts:x.matches.length});}}
+const bulkRefresh=()=>{saveBulk();if(active==="bulk")renderBulk();};
+function watchJob(id){
+  pollScan(id,j=>{if(waitText(j)!==bulkWhy){bulkWhy=waitText(j);bulkRefresh();}})
+    .then(addScan).catch(e=>BULK.miss.push("photo: "+e.message))
+    .then(()=>{BULK.pending=BULK.pending.filter(x=>x!==id);bulkRefresh();});}
 function scanFiles(files){
-  const q=[...files]; bulkTotal+=q.length;
-  const worker=()=>{const f=q.shift(); if(!f) return Promise.resolve();
-    bulkBusy++; if(active==="bulk") renderBulk();
-    return scanCard(f).then(r=>{if(r.error)BULK.miss.push("photo: "+r.error);else addScan(r);})
-      .catch(()=>BULK.miss.push("photo: scan failed"))
-      .then(()=>{bulkBusy--;bulkDone++;saveBulk();if(active==="bulk")renderBulk();return worker();});};
-  for(let i=0;i<3;i++) worker();   // ponytail: 3 photos in flight, raise if the API keeps up
-}
+  const q=[...files]; bulkUploading+=q.length; bulkRefresh();
+  const next=()=>{const f=q.shift(); if(!f) return;
+    uploadScan(f).then(id=>{BULK.pending.push(id);watchJob(id);})
+      .catch(e=>BULK.miss.push("photo: "+(e.message||"upload failed")))
+      .then(()=>{bulkUploading--;bulkRefresh();next();});};
+  next();next();}   // 2 uploads in flight; the server reads them one at a time anyway
 // groups identical (set,n,variant) into rows; a row is NEW if you don't own it yet
 function bulkRows(){
   const by={};
@@ -447,7 +457,7 @@ function renderBulk(){
   const sec=document.createElement("section");
   sec.innerHTML=`<div class="sethead"><h2>📷 Bulk Scan</h2></div>
     <div class="stats">
-      <div class="stat"><div class="k">Scanned</div><div class="v">${BULK.items.length}<small> cards${bulkBusy?` · reading ${bulkDone}/${bulkTotal} photos…`:""}</small></div></div>
+      <div class="stat"><div class="k">Scanned</div><div class="v">${BULK.items.length}<small> cards${bulkUploading?` · uploading ${bulkUploading}…`:""}${BULK.pending.length?` · ⏳ ${BULK.pending.length} photo${BULK.pending.length>1?"s":""} queued (${bulkWhy||"waiting"})`:""}</small></div></div>
       <div class="stat"><div class="k">New → binder</div><div class="v" style="color:var(--red2)">${nNew}<small> · ${money(vNew)}</small></div></div>
       <div class="stat"><div class="k">Dupes → bulk box</div><div class="v" style="color:var(--green)">${nDup}<small> · ${money(vDup)}</small></div></div>
     </div>
@@ -458,7 +468,7 @@ function renderBulk(){
       ${nNew?`<button class="sift-btn on" data-commit>✓ Mark ${nNew} new as owned &amp; clear</button>`:""}
       ${BULK.items.length||BULK.miss.length?`<button class="sift-btn" data-clear>Clear batch</button>`:""}
     </div>
-    <div class="sift-hint">Lay out up to ~20 cards per photo, number corners visible. Sorted by set, then card # — pull them in this order.</div>
+    <div class="sift-hint">Lay out up to 9 cards per photo (3×3, fill the frame, number corners visible). Photos queue on the home GPU and wait while the TV is using it, so you can upload a whole pile and come back. Sorted by set, then card # — pull them in this order.</div>
     <div class="bulk-list"></div>`;
   const list=sec.querySelector(".bulk-list"); let lastSet=null;
   for(const r of rows){
@@ -596,6 +606,7 @@ Promise.all([
   document.getElementById("incomplete").onchange=render;
   window.onhashchange=()=>{const h=location.hash.slice(1);
     if(h&&h!==active&&ids.includes(h)){active=h;render();}};
+  BULK.pending.forEach(watchJob);
   render();
 });
 </script>

@@ -9,5 +9,6 @@ data = {"sets": [
 assert match(data, "Charizard ex", "6") == [{"set": "a", "n": "006", "name": "Charizard ex"}]  # zero-pad
 assert [m["set"] for m in match(data, "Pikachu", "199")] == ["b"]                              # name tiebreak
 assert len(match(data, "Misread", "199")) == 2                                                 # no name hit -> all
+assert match(data, "Charizardex", "199/165")[0]["set"] == "a"                                  # OCR slop
 assert match(data, "Anything", "") == []
 print("ok")
