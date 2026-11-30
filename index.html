@@ -168,6 +168,13 @@
   .sift-verdict.part{color:var(--gold)} .sift-verdict.none{color:var(--dim);font-size:16px}
   .sift-name{font-size:15px;color:var(--ink);margin-bottom:8px}
   .sift-res .badges{justify-content:center}
+  .bulk-row{display:flex;gap:10px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--line2);font-size:14px}
+  .bulk-row .n{font-family:'IBM Plex Mono',monospace;color:var(--dim);min-width:44px}
+  .bulk-row .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .bulk-row .x{background:none;border:0;color:var(--dim);cursor:pointer;font-size:14px}
+  .pill{font-family:'IBM Plex Mono',monospace;font-size:11px;padding:2px 7px;border-radius:99px;border:1px solid currentColor}
+  .pill.new{color:var(--red2)} .pill.dup{color:var(--green)}
+  .bulk-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
   .sift-hint{font-size:11px;color:var(--dim);font-family:'IBM Plex Mono',monospace}
 
   @keyframes pop{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
@@ -234,10 +241,11 @@ function setActive(id){active=id;location.hash=id;render();}
 
 function render(){
   document.querySelectorAll("#jump a").forEach(a=>a.classList.toggle("active",a.dataset.id===active));
-  const showSearch=active!=="home";
+  const showSearch=active!=="home"&&active!=="bulk";
   document.querySelector(".controls").style.display=showSearch?"flex":"none";
   if(active==="home") return renderHome();
   if(active==="portfolio") return renderPortfolio();
+  if(active==="bulk") return renderBulk();
   return renderSet();
 }
 
@@ -274,6 +282,10 @@ function renderHome(){
   pc.innerHTML=`<h3>✦ Chase Portfolio</h3>
     <div class="meta"><span>${(DATA.portfolio||[]).length} illustration &amp; special rares</span><span style="color:var(--gold)">${money(pfVal)}</span></div>`;
   wrap.appendChild(pc);
+  if(canEdit){const bk=document.createElement("a");
+    bk.className="setcard star"; bk.onclick=()=>setActive("bulk");
+    bk.innerHTML=`<h3>📷 Bulk Scan</h3><div class="meta"><span>photo a pile → sorted into new &amp; dupes</span><span>${BULK.items.length||""}</span></div>`;
+    wrap.appendChild(bk);}
 
   const rows=DATA.sets.map((s,i)=>{const st=setStats(s);
     return{s,i,st,pct:st.tot?st.have/st.tot:0};});
@@ -375,8 +387,10 @@ function siftEl(s){
     res.innerHTML=`<div class="sift-verdict none">reading card…</div>`;
     scanCard(f).then(r=>{
       if(r.error){res.innerHTML=`<div class="sift-verdict none">${r.error}</div>`;return;}
-      const m=r.matches.find(h=>h.set===s.id)||r.matches[0];
-      if(!m){res.innerHTML=`<div class="sift-verdict none">Read “${r.read.name} #${r.read.number}”: not in any tracked set</div>`;return;}
+      const x=r.cards[0];
+      if(!x){res.innerHTML=`<div class="sift-verdict none">No card found in that photo</div>`;return;}
+      const m=x.matches.find(h=>h.set===s.id)||x.matches[0];
+      if(!m){res.innerHTML=`<div class="sift-verdict none">Read “${x.read.name} #${x.read.number}”: not in any tracked set</div>`;return;}
       if(m.set===s.id){input.value=m.n;show();}
       else{siftPrefill=m.n;setActive(m.set);}
     }).catch(()=>{res.innerHTML=`<div class="sift-verdict none">⚠ scan failed</div>`;});
@@ -386,6 +400,90 @@ function siftEl(s){
   // focus for rapid entry, but don't yank focus off the search box on a re-render
   setTimeout(()=>{if(document.activeElement.tagName!=="INPUT")input.focus();},0);
   return wrap;
+}
+
+// Bulk scan: photo a pile (many photos, many cards per photo) → every card matched,
+// sorted by set + number, and split into NEW (goes in the binder) vs DUP (bulk box).
+// The batch lives in localStorage so a reload mid-pile doesn't lose it.
+const BULK=(()=>{try{return JSON.parse(localStorage.getItem("pkmn-bulk"))||{items:[],miss:[]};}
+  catch(e){return{items:[],miss:[]};}})();
+const saveBulk=()=>{try{localStorage.setItem("pkmn-bulk",JSON.stringify(BULK));}catch(e){}};
+let bulkFilter="all", bulkBusy=0, bulkDone=0, bulkTotal=0;
+const findCard=(sid,n)=>{const st=DATA.sets.find(x=>x.id===sid);return st&&st.cards.find(c=>c.n===n);};
+function finishToVariant(c,f){
+  if(c.variants.includes("ex")) return "ex";
+  if(c.variants.includes(f)) return f;
+  if(f!=="normal"&&c.variants.includes("reverse")) return "reverse";
+  return c.variants[0];}
+function addScan(r){
+  for(const x of r.cards||[]){
+    const m=x.matches[0], c=m&&findCard(m.set,m.n);
+    if(!c){BULK.miss.push(`${x.read.name} #${x.read.number}`);continue;}
+    BULK.items.push({set:m.set,n:m.n,v:finishToVariant(c,x.read.finish),alts:x.matches.length});}
+  saveBulk();}
+function scanFiles(files){
+  const q=[...files]; bulkTotal+=q.length;
+  const worker=()=>{const f=q.shift(); if(!f) return Promise.resolve();
+    bulkBusy++; if(active==="bulk") renderBulk();
+    return scanCard(f).then(r=>{if(r.error)BULK.miss.push("photo: "+r.error);else addScan(r);})
+      .catch(()=>BULK.miss.push("photo: scan failed"))
+      .then(()=>{bulkBusy--;bulkDone++;saveBulk();if(active==="bulk")renderBulk();return worker();});};
+  for(let i=0;i<3;i++) worker();   // ponytail: 3 photos in flight, raise if the API keeps up
+}
+// groups identical (set,n,variant) into rows; a row is NEW if you don't own it yet
+function bulkRows(){
+  const by={};
+  BULK.items.forEach((it,i)=>{const k=oid(it.set,it.n,it.v);(by[k]=by[k]||{...it,idx:[]}).idx.push(i);});
+  const order=Object.fromEntries(DATA.sets.map((x,i)=>[x.id,i]));
+  return Object.values(by).map(r=>{const c=findCard(r.set,r.n);
+      return{...r,c,qty:r.idx.length,isNew:!isOwned(r.set,c,r.v),p:price(c,r.v)};})
+    .sort((a,b)=>order[a.set]-order[b.set]||(parseInt(a.n)||0)-(parseInt(b.n)||0)||a.n.localeCompare(b.n));}
+function renderBulk(){
+  const main=document.getElementById("main"); main.innerHTML="";
+  const rows=bulkRows();
+  const nNew=rows.filter(r=>r.isNew).length, vNew=rows.reduce((a,r)=>a+(r.isNew?r.p:0),0);
+  const nDup=rows.reduce((a,r)=>a+r.qty-(r.isNew?1:0),0);
+  const vDup=rows.reduce((a,r)=>a+r.p*(r.qty-(r.isNew?1:0)),0);
+  const sec=document.createElement("section");
+  sec.innerHTML=`<div class="sethead"><h2>📷 Bulk Scan</h2></div>
+    <div class="stats">
+      <div class="stat"><div class="k">Scanned</div><div class="v">${BULK.items.length}<small> cards${bulkBusy?` · reading ${bulkDone}/${bulkTotal} photos…`:""}</small></div></div>
+      <div class="stat"><div class="k">New → binder</div><div class="v" style="color:var(--red2)">${nNew}<small> · ${money(vNew)}</small></div></div>
+      <div class="stat"><div class="k">Dupes → bulk box</div><div class="v" style="color:var(--green)">${nDup}<small> · ${money(vDup)}</small></div></div>
+    </div>
+    <div class="bulk-actions">
+      <label class="sift-btn">＋ Photos<input type="file" accept="image/*" multiple hidden data-f></label>
+      <label class="sift-btn">📷 Camera<input type="file" accept="image/*" capture="environment" hidden data-f></label>
+      <select class="sift-btn" data-filter><option value="all">all</option><option value="new">new only</option><option value="dup">dupes only</option></select>
+      ${nNew?`<button class="sift-btn on" data-commit>✓ Mark ${nNew} new as owned &amp; clear</button>`:""}
+      ${BULK.items.length||BULK.miss.length?`<button class="sift-btn" data-clear>Clear batch</button>`:""}
+    </div>
+    <div class="sift-hint">Lay out up to ~20 cards per photo, number corners visible. Sorted by set, then card # — pull them in this order.</div>
+    <div class="bulk-list"></div>`;
+  const list=sec.querySelector(".bulk-list"); let lastSet=null;
+  for(const r of rows){
+    if(bulkFilter==="new"&&!r.isNew) continue;
+    if(bulkFilter==="dup"&&r.qty-(r.isNew?1:0)<1) continue;
+    if(r.set!==lastSet){lastSet=r.set;const h=document.createElement("h3");h.style.margin="14px 0 4px";
+      h.textContent=DATA.sets.find(x=>x.id===r.set).name;list.appendChild(h);}
+    const dups=r.qty-(r.isNew?1:0), d=document.createElement("div"); d.className="bulk-row";
+    d.innerHTML=`<span class="n">#${r.n}</span><span class="nm">${r.c.name}${r.alts>1?' <span title="number matched several sets; picked the first">⚠</span>':""}</span>
+      <span class="b ${r.v} ro">${LABELS[r.v]||r.v}</span>
+      ${r.isNew?'<span class="pill new">NEW</span>':""}${dups?`<span class="pill dup">DUP×${dups}</span>`:""}
+      <span class="mono" style="min-width:52px;text-align:right">$${(r.p||0).toFixed(2)}</span>
+      <button class="x" title="remove one (misread)">✕</button>`;
+    d.querySelector(".x").onclick=()=>{BULK.items.splice(r.idx[r.idx.length-1],1);saveBulk();renderBulk();};
+    list.appendChild(d);}
+  if(BULK.miss.length){const m=document.createElement("div");m.className="sift-hint";m.style.marginTop="14px";
+    m.textContent="Couldn't match: "+BULK.miss.join(" · ");list.appendChild(m);}
+  sec.querySelectorAll("[data-f]").forEach(i=>i.onchange=()=>{scanFiles(i.files);i.value="";});
+  const fl=sec.querySelector("[data-filter]"); fl.value=bulkFilter; fl.onchange=()=>{bulkFilter=fl.value;renderBulk();};
+  const cm=sec.querySelector("[data-commit]");
+  if(cm) cm.onclick=()=>{rows.filter(r=>r.isNew).forEach(r=>toggle(r.set,r.c,r.v));
+    BULK.items=[];BULK.miss=[];saveBulk();renderBulk();};
+  const cl=sec.querySelector("[data-clear]");
+  if(cl) cl.onclick=()=>{BULK.items=[];BULK.miss=[];saveBulk();renderBulk();};
+  main.appendChild(sec); updateOverall();
 }
 
 function renderPortfolio(){
@@ -487,7 +585,7 @@ Promise.all([
   setStatus(canEdit?"✎ editing":"🔒 Edit");
   document.getElementById("editstatus").onclick=()=>{if(!canEdit)login();};
   const fromHash=location.hash.slice(1);
-  const ids=["home","portfolio",...d.sets.map(s=>s.id)];
+  const ids=["home","portfolio","bulk",...d.sets.map(s=>s.id)];
   active=ids.includes(fromHash)?fromHash:"home";
   const tabs=[`<a data-id="home" class="special">🏠 Home</a>`,
     `<a data-id="portfolio" class="special">★ Portfolio</a>`,

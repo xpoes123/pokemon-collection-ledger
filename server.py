@@ -70,15 +70,33 @@ def get_value():
                    sets=sets, portfolio=pf, portfolio_total_usd=round(pf_total, 2))
 
 
-SCAN_SCHEMA = {"type": "object", "additionalProperties": False,
-               "required": ["name", "number"],
-               "properties": {"name": {"type": "string"}, "number": {"type": "string"}}}
+SCAN_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["cards"],
+               "properties": {"cards": {"type": "array", "items": {
+                   "type": "object", "additionalProperties": False,
+                   "required": ["name", "number", "finish"],
+                   "properties": {"name": {"type": "string"}, "number": {"type": "string"},
+                                  "finish": {"type": "string",
+                                             "enum": ["normal", "reverse", "poke", "master"]}}}}}}
+SCAN_PROMPT = ("Every Pokémon TCG card visible in this photo (could be one card, a table spread, "
+               "or a binder page), in reading order. For each: the name exactly as printed "
+               "(e.g. \"Charizard ex\"), the collector number before the slash at the bottom "
+               "(\"199\" from \"199/165\"), and the finish: \"reverse\" if the holo shine is on "
+               "the card body rather than the art, \"poke\" or \"master\" if that reverse foil "
+               "has a Poké Ball or Master Ball pattern, else \"normal\". Skip cards you can't read.")
+
+
+def match(data, name, number):
+    num = number.lstrip("0")
+    hits = [{"set": s["id"], "n": c["n"], "name": c["name"]}
+            for s in data["sets"] for c in s["cards"] if num and c["n"].lstrip("0") == num]
+    # ponytail: number-first, name breaks ties across sets; read the set symbol if this proves ambiguous
+    return [h for h in hits if h["name"].lower() == name.lower()] or hits
 
 
 @app.post("/api/scan")
 def scan():
-    """Photo of a card -> Claude reads name + collector number -> matching cards in
-    data.json. Editors only (each call costs API money)."""
+    """Photo of one or many cards -> Claude reads each name/number/finish -> matching
+    cards in data.json. Editors only (each call costs API money)."""
     if request.headers.get("Authorization", "") != f"Bearer {EDIT_TOKEN}":
         return jsonify(error="unauthorized"), 401
     img = request.get_data()
@@ -87,27 +105,19 @@ def scan():
         return jsonify(error="send one image ≤5MB as the request body"), 400
     import anthropic  # lazy: the rest of the app doesn't need it
     resp = anthropic.Anthropic().beta.messages.create(
-        model="claude-opus-5-5", max_tokens=2000,
+        model="claude-opus-5-5", max_tokens=8000,
         output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCAN_SCHEMA}},
         betas=["server-side-fallback-2026-07-01"], fallbacks="default",
         messages=[{"role": "user", "content": [
             {"type": "image", "source": {"type": "base64", "media_type": mtype,
                                          "data": base64.standard_b64encode(img).decode()}},
-            {"type": "text", "text": "This is a Pokémon TCG card. Give its name exactly as "
-             "printed (e.g. \"Charizard ex\") and the collector number before the slash at the "
-             "bottom (e.g. \"199\" from \"199/165\"). Empty strings if unreadable."}]}])
+            {"type": "text", "text": SCAN_PROMPT}]}])
     if resp.stop_reason != "end_turn":
-        return jsonify(error=f"couldn't read card ({resp.stop_reason})"), 502
-    got = json.loads(next(b.text for b in resp.content if b.type == "text"))
+        return jsonify(error=f"couldn't read cards ({resp.stop_reason})"), 502
+    got = json.loads(next(b.text for b in resp.content if b.type == "text"))["cards"]
     with open(DATA_FILE) as f:
         data = json.load(f)
-    num = got["number"].lstrip("0")
-    hits = [{"set": s["id"], "n": c["n"], "name": c["name"], "prices": c["prices"]}
-            for s in data["sets"] for c in s["cards"]
-            if num and c["n"].lstrip("0") == num]
-    # ponytail: number-first, name breaks ties across sets; reading the set symbol if this proves ambiguous
-    named = [h for h in hits if h["name"].lower() == got["name"].lower()]
-    return jsonify(read=got, matches=named or hits)
+    return jsonify(cards=[{"read": c, "matches": match(data, c["name"], c["number"])} for c in got])
 
 
 @app.put("/api/state")
