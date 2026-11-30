@@ -186,6 +186,10 @@
   .bulk-row .x{background:none;border:0;color:var(--dim);cursor:pointer;font-size:14px}
   .pill{font-family:'IBM Plex Mono',monospace;font-size:11px;padding:2px 7px;border-radius:99px;border:1px solid currentColor}
   .pill.new{color:var(--red2)} .pill.dup{color:var(--green)}
+  .st-cta{display:flex;flex-direction:column;gap:3px;margin:0 0 16px;padding:16px 18px;border-radius:14px;
+    background:var(--gold);color:#231a0d;font:800 20px 'Bricolage Grotesque',sans-serif;cursor:pointer;
+    box-shadow:0 8px 24px -12px var(--gold)}
+  .st-cta small{font:500 12px 'IBM Plex Mono',monospace;opacity:.8}
   .st-bar{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
   .seg{display:flex;border:1px solid var(--line2);border-radius:99px;overflow:hidden}
   .seg button{background:none;border:0;color:var(--dim);font:12px 'IBM Plex Mono',monospace;padding:6px 10px;cursor:pointer}
@@ -546,6 +550,7 @@ function renderHome(){
   const totWorth=gown+pfVal;
   const el=document.createElement("section");
   el.innerHTML=`
+    <a class="st-cta" data-station>🎥 Sorting Station<small>phone on the mount → deal cards, see what to keep${ST.log.length?` · ${ST.log.length} sorted this session`:""}</small></a>
     <div class="stats">
       <div class="stat" style="animation-delay:0s"><div class="k">Collection worth</div><div class="v" style="color:var(--gold)">${money(totWorth)}</div></div>
       <div class="stat" style="animation-delay:.05s"><div class="k">Portfolio · ${pfN} cards <small>(beyond master sets)</small></div><div class="v" style="color:var(--gold)">${money(pfVal)}</div></div>
@@ -571,9 +576,7 @@ function renderHome(){
   pc.innerHTML=`<h3>✦ Chase Portfolio</h3>
     <div class="meta"><span>${pfN} chase cards, slabs &amp; singles</span><span style="color:var(--gold)">${money(pfVal)}</span></div>`;
   wrap.appendChild(pc);
-  const stn=document.createElement("a"); stn.className="setcard star"; stn.onclick=()=>setActive("station");
-  stn.innerHTML=`<h3>🎥 Sorting Station</h3><div class="meta"><span>phone on the mount → deal, sort, file</span><span>${ST.log.length||""}</span></div>`;
-  wrap.appendChild(stn);
+  el.querySelector("[data-station]").onclick=()=>setActive("station");
   if(canEdit){const bk=document.createElement("a");
     bk.className="setcard star"; bk.onclick=()=>setActive("bulk");
     bk.innerHTML=`<h3>📷 Scan &amp; Sort</h3><div class="meta"><span>photo a pile → binder / singles / slabs / bulk</span><span>${BULK.items.length||""}</span></div>`;
