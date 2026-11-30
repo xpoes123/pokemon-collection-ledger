@@ -251,7 +251,12 @@ def match(data, name, number, total="", prefer=(), full_art=None):
     cands = []
     for s in data["sets"]:
         for c in s["cards"]:
-            sc = difflib.SequenceMatcher(None, want, _norm(c["name"])).ratio()
+            cn = _norm(c["name"])
+            sc = difflib.SequenceMatcher(None, want, cn).ratio()
+            # the owner ("Erika's", "N's", "Team Rocket's") is small print above the name and
+            # often missed: "Weepinbell" must still consider Erika's Weepinbell
+            if sc < 0.8 and len(want) >= 4 and cn.endswith(want) and "s" in cn[:-len(want)]:
+                sc = 0.95
             if sc >= 0.8:
                 cands.append({"set": s["id"], "n": c["n"], "name": c["name"], "_s": sc})
     if not cands:
@@ -310,28 +315,33 @@ def lookup(name, number, total, finish):
             "alts": len(briefs)}
 
 
-def resolve(data, cards):
-    """Match every card read from one photo. Piles are usually one set, so the set whose
-    official total was read most often breaks ties for the cards whose total was misread."""
-    totals = collections.Counter(_num(c.get("total", "")) for c in cards)
-    prefer = ()
-    for tot, _ in totals.most_common():
-        prefer = tuple(s["id"] for s in data["sets"] if tot and set_total(s["id"]) == tot)
-        if prefer:
-            break
+def resolve(data, cards, prefer=None):
+    """Match every card read from one photo/batch. Piles are usually one set: the set whose
+    official total was read most often (else the set most confident cards landed in) breaks
+    ties for the doubtful ones."""
+    if prefer is None:
+        totals = collections.Counter(_num(c.get("total", "")) for c in cards)
+        prefer = ()
+        for tot, _ in totals.most_common():
+            prefer = tuple(s["id"] for s in data["sets"] if tot and set_total(s["id"]) == tot)
+            if prefer:
+                break
     out = []
     for c in cards:
         m = match(data, c["name"], c["number"], c.get("total", ""), prefer, c.get("full_art"))[:3]
         ext = None if m else lookup(c["name"], c["number"], c.get("total", ""), c["finish"])
-        # sure = the number agrees, or the name is exact and only one print of it in that set
+        # sure = the number agrees, or the name is exact and only one print of it anywhere
         # is on the read's side (regular vs full art); the station asks about the rest
-        twins = [h for h in m if h["set"] == m[0]["set"] and h["name"] == m[0]["name"]
-                 and _secret(h) == _secret(m[0])] if m else []
+        twins = [h for h in m if _norm(h["name"]) == _norm(m[0]["name"]) and _secret(h) == _secret(m[0])] if m else []
         tot = _num(c.get("total", ""))
         sure = bool(m) and (not tot or set_total(m[0]["set"]) == tot) and \
             (_num(m[0]["n"]) == _num(c["number"]) or _norm(m[0]["name"]) == _norm(c["name"]) and len(twins) == 1) or \
             bool(ext) and ext["alts"] == 1
         out.append({"read": c, "matches": m, "ext": ext, "sure": sure})
+    if not prefer:  # no total consensus: vote with the confident matches, then redo the rest
+        votes = collections.Counter(r["matches"][0]["set"] for r in out if r["sure"] and r["matches"])
+        if votes:
+            return resolve(data, cards, (votes.most_common(1)[0][0],))
     return out
 
 

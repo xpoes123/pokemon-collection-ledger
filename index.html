@@ -360,6 +360,33 @@ const mad=(a,b)=>{let t=0;for(let i=0;i<a.length;i++)t+=Math.abs(a[i]-b[i]);retu
 const madShape=(a,b)=>{const ma=a.reduce((p,v)=>p+v,0)/a.length, mb=b.reduce((p,v)=>p+v,0)/b.length;
   let t=0;for(let i=0;i<a.length;i++)t+=Math.abs(a[i]-ma-(b[i]-mb));return t/a.length;};
 
+// Capture quality. A blurry or mostly-table crop makes the model guess from the art (a dark
+// fox became "Umbreon"), so: take the sharpest of a few frames, and crop each slot to the
+// card itself (found as the run of non-table pixels through the slot centre).
+const grabFrame=v=>{const c=document.createElement("canvas");c.width=v.videoWidth;c.height=v.videoHeight;
+  c.getContext("2d").drawImage(v,0,0);return c;};
+function grayOf(c,w){const h=Math.round(c.height*w/c.width), t=document.createElement("canvas"); t.width=w; t.height=h;
+  const x=t.getContext("2d",{willReadFrequently:true}); x.drawImage(c,0,0,w,h);
+  const d=x.getImageData(0,0,w,h).data, g=new Uint8Array(w*h), sat=new Uint8Array(w*h);
+  for(let i=0;i<w*h;i++){const r=d[i*4],gg=d[i*4+1],b=d[i*4+2];g[i]=(r*3+gg*6+b)/10;sat[i]=Math.max(r,gg,b)-Math.min(r,gg,b);}
+  return {g,sat,w,h};}
+const sharpness=G=>{let t=0;for(let i=G.w+1;i<G.g.length;i++)t+=Math.abs(G.g[i]-G.g[i-1])+Math.abs(G.g[i]-G.g[i-G.w]);return t;};
+// the card's box inside a slot, in full-frame px; null if it doesn't look like one card
+function cardBox(G,rect,fw){
+  const k=G.w/fw, [x,y,w,h]=rect.map(v=>v*k), m=0.3*w;
+  const x0=Math.max(0,Math.floor(x-m)), x1=Math.min(G.w-1,Math.ceil(x+w+m)), y0=Math.max(0,Math.floor(y-m)), y1=Math.min(G.h-1,Math.ceil(y+h+m));
+  const vals=[];for(let j=y0;j<=y1;j+=2)for(let i=x0;i<=x1;i+=2)vals.push(G.g[j*G.w+i]);
+  vals.sort((a,b)=>a-b); const table=vals[Math.floor(vals.length*0.9)];      // the white table is the brightest part
+  const busy=(i,j)=>{const q=j*G.w+i;return G.g[q]<table-28||G.sat[q]>45;};
+  const prof=(n0,n1,m0,m1,col)=>{const f=[];for(let a=n0;a<=n1;a++){let c=0;for(let b=m0;b<=m1;b++)c+=col?busy(a,b):busy(b,a);f.push(c/(m1-m0+1));}return f;};
+  const run=(f,mid)=>{let a=mid,b=mid;if(f[mid]<0.25)return null;while(a>0&&f[a-1]>=0.25)a--;while(b<f.length-1&&f[b+1]>=0.25)b++;return [a,b];};
+  const cx=run(prof(x0,x1,y0,y1,true),Math.round(x+w/2)-x0), cy=run(prof(y0,y1,x0,x1,false),Math.round(y+h/2)-y0);
+  if(!cx||!cy) return null;
+  const bw=cx[1]-cx[0]+1, bh=cy[1]-cy[0]+1, ar=bw/bh;
+  // only trust a box shaped like one card (63x88mm = 0.716); touching cards or a half-found
+  // card fall back to the generous slot crop, which never cuts a name off
+  if(ar<0.64||ar>0.8||bw*bh<0.2*w*h||bw>1.5*w||bh>1.5*h) return null;
+  return [(x0+cx[0])/k,(y0+cy[0])/k,bw/k,bh/k];}
 const claimGpu=()=>fetch("api/gpu-claim",{method:"POST",headers:authHdr()}).catch(()=>{});
 function stopStation(){clearInterval(stTimer);stTimer=null;
   if(stClaim){clearInterval(stClaim);stClaim=null;
@@ -512,27 +539,36 @@ function settleAll(){const claimed=new Set();
     for(const i of b.todo){const r=b.res[i]; if(!r||r.empty) continue;
       r.price=priceOf(r); r.pile=decide(r,claimed);}}}
 
+let stCapturing=false;
 function captureBatch(manual){
-  const v=stVideo; if(!v||!v.videoWidth) return;
+  const v=stVideo; if(!v||!v.videoWidth||stCapturing) return;
   const todo=stSlots.map((sl,i)=>[sl,i]).filter(([sl])=>manual?sl.occ:sl.changed);
   if(!todo.length) return;
+  todo.forEach(([sl])=>{sl.sig=sl.cur;});            // don't let Auto re-fire while we pick a frame
+  stCapturing=true;
+  // the sharpest of 3 frames ~120ms apart (a hand settling or autofocus hunting blurs one)
+  const frames=[grabFrame(v)];
+  const more=n=>n?new Promise(r=>setTimeout(()=>{frames.push(grabFrame(v));r(more(n-1));},120)):Promise.resolve();
+  more(2).then(()=>{stCapturing=false;
+    const gs=frames.map(f=>grayOf(f,640)), best=gs.map(sharpness).reduce((bi,s,i,a)=>s>a[bi]?i:bi,0);
+    sendBatch(frames[best],gs[best],todo);});
+}
+function sendBatch(full,G,todo){
   stBatches.forEach(x=>{x.fileOnDone=true; if(x.state==="done") fileBatch(x);});   // capturing again = earlier batches are sorted
-  const full=document.createElement("canvas"); full.width=v.videoWidth; full.height=v.videoHeight;
-  full.getContext("2d").drawImage(v,0,0);
   const sk=Math.min(1,900/full.width), shot=document.createElement("canvas");
   shot.width=full.width*sk; shot.height=full.height*sk; shot.getContext("2d").drawImage(full,0,0,shot.width,shot.height);
   const b={n:(stBatches.length?stBatches[stBatches.length-1].n:0)+1, img:shot.toDataURL("image/jpeg",0.7),
     rects:stSlots.map(sl=>[sl.rect[0]/full.width,sl.rect[1]/full.height,sl.rect[2]/full.width,sl.rect[3]/full.height]),
     todo:todo.map(([,i])=>i), res:{}, state:"sending", finish:ST.finish};
   const slots=todo.map(([sl,i])=>{
-    // generous margin: cards rarely sit exactly in their box, and a crop that cuts the name
-    // off makes the model guess; it's told to report only the card nearest the centre
-    const [x,y,w,h]=sl.rect, m=0.25*w, cx=Math.max(0,x-m), cy=Math.max(0,y-m);
+    // crop to the card itself (+10%) when we can find it; else the slot with a generous 25%
+    // margin (cards rarely sit exactly in their box; the model reports the centre card)
+    const box=cardBox(G,sl.rect,full.width);
+    const [x,y,w,h]=box||sl.rect, m=(box?0.1:0.25)*w, cx=Math.max(0,x-m), cy=Math.max(0,y-m);
     const cw=Math.min(full.width,x+w+m)-cx, ch=Math.min(full.height,y+h+m)-cy, k=Math.min(1,1000/ch);
     const c=document.createElement("canvas"); c.width=cw*k; c.height=ch*k;
     c.getContext("2d").drawImage(full,cx,cy,cw,ch,0,0,c.width,c.height);
-    sl.sig=sl.cur;
-    return {slot:i,img:c.toDataURL("image/jpeg",0.88).split(",")[1]};});
+    return {slot:i,img:c.toDataURL("image/jpeg",0.9).split(",")[1]};});
   stBatches.push(b); stShown=null; saveBatches(); drawStation();
   fetch("api/scan",{method:"POST",headers:authHdr(),body:JSON.stringify({slots,slabs:ST.layout==="1"})})
     .then(r=>{if(r.status===401){canEdit=false;throw new Error("password rejected");}return r.json();})

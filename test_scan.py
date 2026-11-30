@@ -39,4 +39,14 @@ r = server.resolve(data, [{"name": "Darumaka", "number": "999", "total": "217", 
 assert r["matches"][0]["name"] == "N's Darumaka" and not r["sure"]                         # total keeps it in-set, still ask
 r = server.resolve(data, [{"name": "Darumaka", "number": "34", "total": "102", "finish": "normal"}])[0]
 assert r["matches"][0]["set"] == "c" and r["sure"]                                          # plain Darumaka when the total says so
+# a name in two sets with no number is not sure; an owner prefix that got dropped still matches
+data["sets"][0]["cards"].append({"n": "70", "name": "Weepinbell"})
+data["sets"][1]["cards"].append({"n": "5", "name": "Erika's Weepinbell"})
+r = server.resolve(data, [{"name": "Weepinbell", "number": "", "total": "217", "finish": "normal"}])[0]
+assert r["matches"][0]["name"] == "Erika's Weepinbell"                                      # total 217 = set b
+r = server.resolve(data, [{"name": "Ivysaur", "number": "", "total": "", "finish": "normal"}])[0]
+assert r["sure"]                                                                             # unique name anywhere
+data["sets"][2]["cards"].append({"n": "9", "name": "Ivysaur"})
+r = server.resolve(data, [{"name": "Ivysaur", "number": "", "total": "", "finish": "normal"}])[0]
+assert not r["sure"]                                                                         # now in two sets -> ask
 print("ok")
