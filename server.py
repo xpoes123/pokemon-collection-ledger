@@ -382,16 +382,19 @@ def lookup(name, number, total, finish, prefer=(), full_art=None):
             "alts": len(pool), "sure": sure}
 
 
-def resolve(data, cards, prefer=None, mixed=False):
+def resolve(data, cards, prefer=None, mixed=False, contending=()):
     """Match every card read from one photo/batch. Piles are usually one set: the set whose
     official total was read most often (else the set most confident cards landed in) breaks
     ties for the doubtful ones."""
     if prefer is None and len(cards) >= 3:
         # names survive blur that digits don't: three '/094' misreads of Pitch Black's '/084'
         # named Phantasmal Flames (94) while all 10 names were Pitch Black cards
-        best = name_vote(data, cards)
+        best, votes = name_vote(data, cards)
+        # sets with a real share of the batch: a name they also have isn't settled by whichever
+        # set wins (a Delta Reign Floragato in a mostly-Journey Together batch)
+        contending = tuple(s for s, k in votes.items() if k >= max(2, 0.2 * len(cards)))
         if best:
-            return resolve(data, cards, (best,))
+            return resolve(data, cards, (best,), contending=contending)
     if prefer is None:
         totals = collections.Counter(_num(c.get("total", "")) for c in cards)
         prefer = ()
@@ -429,7 +432,8 @@ def resolve(data, cards, prefer=None, mixed=False):
         # "Vanillite" could be N's Vanillite), within the batch's voted set when the card landed
         # there (Goldeen exists in four sets, once in Pitch Black), else across all sets
         twins = [h for h in (_cands(data, c["name"]) if m else [])
-                 if h["_s"] >= 0.85 and _secret(h) == _secret(m[0]) and (not voted or h["set"] in prefer)]
+                 if h["_s"] >= 0.85 and _secret(h) == _secret(m[0]) and
+                 (not voted or h["set"] in prefer or h["set"] in contending)]
         # a total that is some OTHER set's real total says the name is wrong ("Leavanny" /217 was
         # a cut-off Beautifly); a total no set has ('/099') is just a misread digit
         tot_ok = bool(m) and (not tot or set_total(m[0]["set"]) == tot or
@@ -447,6 +451,30 @@ def resolve(data, cards, prefer=None, mixed=False):
     return out
 
 
+def resolve_locked(data, cards, lock):
+    """You told the station the pile is one set: match every card inside that set only. A card
+    whose name isn't in the set gets the normal search, never sure."""
+    st = next((x for x in data["sets"] if x["id"] == lock), None)
+    if not st:
+        return resolve(data, cards)
+    only = {"sets": [st]}
+    out = []
+    for c in cards:
+        cands = _cands(only, c["name"])
+        if not cands:
+            r = resolve(data, [c], ())[0]
+            out.append({**r, "sure": False})
+            continue
+        m = match(only, c["name"], c["number"], "", (lock,), c.get("full_art"))[:3]
+        best = max(h["_s"] for h in cands)
+        twins = [h for h in cands if h["_s"] >= best - 0.05 and _secret(h) == _secret(m[0])]
+        # inside one set the name is nearly always enough: sure if the number agrees, or the
+        # name (as read, close enough) has a single print on its side of the set
+        sure = _num(m[0]["n"]) == _num(c["number"]) or (best >= 0.9 and len(twins) == 1)
+        out.append({"read": c, "matches": m, "ext": None, "sure": sure})
+    return out
+
+
 def name_vote(data, cards):
     """Which set (tracked or not) contains the most of these card names? A pile is usually one
     set, and names survive blur that numbers don't: all 10 cards of a real Pitch Black batch
@@ -460,13 +488,13 @@ def name_vote(data, cards):
                  if "/tcgp/" not in (b.get("image") or "")}
         votes.update(sets)
     if not votes:
-        return None
+        return None, votes
     top = votes.most_common(2)
     best, k = top[0]
     second = top[1][1] if len(top) > 1 else 0
     # a clear win only: a mixed pile (Pitch Black + 30th Celebration, which reprints many
     # names) narrowly voted Pitch Black and filed a 30th Tropius as Pitch Black's
-    return best if k >= max(3, len(cards) / 2) and k >= 1.5 * second else None
+    return (best if k >= max(3, len(cards) / 2) and k >= 1.5 * second else None), votes
 
 
 # Scans run on the homelab GPU (Ollama over Tailscale), which the TV also uses, so
@@ -581,6 +609,9 @@ def scan_worker():
                 with open(path) as f:
                     job = json.load(f)
                 slots, slabs, mixed = job["slots"], bool(job.get("slabs")), bool(job.get("mixed"))
+                lock = job.get("lock") or ""
+                res_of = (lambda rs: resolve_locked(data, rs, lock)) if lock else \
+                         (lambda rs: resolve(data, rs, () if mixed else None, mixed))
                 reads, empty = [], []
 
                 def one(sl):
@@ -590,16 +621,14 @@ def scan_worker():
                         mine, gone = list(reads), [i for i, _ in empty]
                     # publish as each lands so the station lights slots up live. resolve() can hit
                     # tcgdex, so never under jobs_lock: status polls would hang behind it
-                    part = [{"slot": i, **r} for (i, _), r in
-                            zip(mine, resolve(data, [c for _, c in mine], () if mixed else None, mixed))]
+                    part = [{"slot": i, **r} for (i, _), r in zip(mine, res_of([c for _, c in mine]))]
                     with jobs_lock:
                         if len(part) >= len(JOBS[jid].get("slots") or []):
                             JOBS[jid].update(status="running", slots=part, empty=gone)
                 with ThreadPoolExecutor(SLOT_PARALLEL) as ex:
                     list(ex.map(one, slots))
                 res = {"status": "done", "empty": [i for i, _ in empty],
-                       "slots": [{"slot": i, **r} for (i, _), r in
-                                 zip(reads, resolve(data, [c for _, c in reads], () if mixed else None, mixed))]}
+                       "slots": [{"slot": i, **r} for (i, _), r in zip(reads, res_of([c for _, c in reads]))]}
         except Exception as e:  # Ollama down/garbled: keep the job, retry in a minute
             with jobs_lock:
                 JOBS[jid]["why"] = f"homelab model unavailable ({type(e).__name__}), retrying"
@@ -630,7 +659,8 @@ def scan():
             return jsonify(error="need {slots: [{slot, img}]} with 1-12 slots"), 400
         with open(os.path.join(SCAN_DIR, jid + ".slots.json"), "w") as f:
             js = request.get_json(silent=True) or {}
-            json.dump({"slots": slots, "slabs": bool(js.get("slabs")), "mixed": bool(js.get("mixed"))}, f)
+            json.dump({"slots": slots, "slabs": bool(js.get("slabs")), "mixed": bool(js.get("mixed")),
+                       "lock": str(js.get("lock") or "")[:20]}, f)
     elif not body or not (request.content_type or "").startswith("image/") or len(body) > 12_000_000:
         return jsonify(error="send one image ≤12MB as the request body"), 400
     else:
