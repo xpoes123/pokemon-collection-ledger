@@ -271,8 +271,8 @@ def _cands(data, name):
             sc = difflib.SequenceMatcher(None, want, cn).ratio()
             # the owner ("Erika's", "N's", "Team Rocket's") is small print above the name and
             # often missed: "Weepinbell" must still consider Erika's Weepinbell
-            if sc < 0.8 and len(want) >= 4 and cn.endswith(want) and "s" in cn[:-len(want)]:
-                sc = 0.95
+            if len(want) >= 4 and cn.endswith(want) and "s" in cn[:-len(want)]:
+                sc = max(sc, 0.95)   # "Reshiram" (0.89 vs N's Reshiram) must stay in the race
             elif sc < 0.8 and _in_order(name, c["name"]):
                 sc = 0.9
             if sc >= 0.8:
