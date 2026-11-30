@@ -577,7 +577,10 @@ function decide(r,claimed){
 function slotCard(x){
   const g=/^(PSA|BGS|CGC|TAG)$/.test(x.read.grader||"")?`${x.read.grader} ${x.read.grade}`.trim():"";
   const cands=x.matches.map(m=>{const c=findCard(m.set,m.n);return c&&{set:m.set,n:m.n,name:c.name,img:imgsrc(c)};}).filter(Boolean);
-  for(const e of [x.ext,...(x.exts||[])]) if(e) cands.push({id:e.id,name:e.name,n:e.n,set_name:e.set_name,img:e.img&&e.img+"/low.webp",price:e.price});
+  const ext=e=>({id:e.id,name:e.name,n:e.n,set_name:e.set_name,img:e.img&&e.img+"/low.webp",price:e.price});
+  if(x.ext) cands.push(ext(x.ext));
+  // promos the art search couldn't see (no image on tcgdex): when art matched nothing else, they're the best guess
+  if(x.exts) cands.unshift(...x.exts.map(ext));
   return {read:x.read,grade:g,cands,ok:x.sure,card:cands[0]||null};}
 function priceOf(r){
   if(!r.card) return 0;
