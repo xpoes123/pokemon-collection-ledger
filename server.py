@@ -335,12 +335,8 @@ def match(data, name, number, total="", prefer=(), full_art=None):
     return [{k: v for k, v in h.items() if k != "_s"} for h in pool]
 
 
-def lookup(name, number, total, finish, prefer=(), full_art=None):
-    """Any English card on tcgdex (sets we don't track: a new set, vintage, promos). Same idea
-    as match(): the name finds the prints, then the set the printed total (or the batch's
-    vote, `prefer`) names, then the nearest number. sure only when the number agrees or the
-    exact name has one print in that set."""
-    num, tot = _num(number), _num(total)
+def _briefs(name):
+    """Every English print on tcgdex with this name (not Pocket)."""
     briefs = tcgdex("cards?name=" + urllib.parse.quote(name)) or []
     if not briefs and re.findall(r"[A-Za-z]{4,}", name):
         # tcgdex wants the exact spelling ("Blastoise&Piplup GX" finds nothing): search the
@@ -348,7 +344,25 @@ def lookup(name, number, total, finish, prefer=(), full_art=None):
         word = max(re.findall(r"[A-Za-z]{4,}", name), key=len)
         briefs = [b for b in tcgdex("cards?name=" + urllib.parse.quote(word)) or []
                   if difflib.SequenceMatcher(None, _norm(name), _norm(b["name"])).ratio() >= 0.8]
-    briefs = [b for b in briefs if "/tcgp/" not in (b.get("image") or "")]
+    return [b for b in briefs if "/tcgp/" not in (b.get("image") or "")]
+
+
+def _ext(b, finish, sure, alts=1):
+    d = tcgdex("cards/" + b["id"]) or {}
+    return {"id": b["id"], "name": d.get("name", b["name"]), "n": b["localId"],
+            "set_name": (d.get("set") or {}).get("name", b["id"].rsplit("-", 1)[0]),
+            "rarity": d.get("rarity", ""), "img": b.get("image"),
+            "price": price_for("reverse" if finish != "normal" else "normal", d.get("pricing")),
+            "alts": alts, "sure": sure}
+
+
+def lookup(name, number, total, finish, prefer=(), full_art=None):
+    """Any English card on tcgdex (sets we don't track: a new set, vintage, promos). Same idea
+    as match(): the name finds the prints, then the set the printed total (or the batch's
+    vote, `prefer`) names, then the nearest number. sure only when the number agrees or the
+    exact name has one print in that set."""
+    num, tot = _num(number), _num(total)
+    briefs = _briefs(name)
     if not any(b["id"].rsplit("-", 1)[0] in prefer for b in briefs):
         # misspelled read ("Crandidos"): fuzzy-match the names in the batch's set
         briefs += [b for sid in prefer for b in (tcgdex("sets/" + sid) or {}).get("cards", [])
@@ -379,13 +393,7 @@ def lookup(name, number, total, finish, prefer=(), full_art=None):
             twins = [b for b in in_set if _norm(b["name"]) == _norm(pool[0]["name"]) and
                      (full_art is None or secret(b) == secret(pool[0]))]
             sure = _norm(pool[0]["name"]) == _norm(name) and len(twins) == 1
-    b = pool[0]
-    d = tcgdex("cards/" + b["id"]) or {}
-    return {"id": b["id"], "name": d.get("name", b["name"]), "n": b["localId"],
-            "set_name": (d.get("set") or {}).get("name", setid(b)),
-            "rarity": d.get("rarity", ""), "img": b.get("image"),
-            "price": price_for("reverse" if finish != "normal" else "normal", d.get("pricing")),
-            "alts": len(pool), "sure": sure}
+    return _ext(pool[0], finish, sure, len(pool))
 
 
 def resolve(data, cards, prefer=None, mixed=False, contending=()):
@@ -557,6 +565,27 @@ def apply_art(data, c, r):
     if (r["matches"][0]["set"], r["matches"][0]["n"]) not in tied:
         return {**r, "matches": [top(k) for k in tied[:3]], "sure": False, "art": best}
     return r
+
+
+def apply_art_hits(data, c, r):
+    """Top loaders come from anywhere (Cosmic Eclipse Piplup, promos): unless the tracked prints'
+    art already settled it, compare the artwork with every English print of the name."""
+    r = apply_art(data, c, r)
+    if r.get("art") and r["sure"] or not c.get("_img"):
+        return r
+    briefs = [b for b in _briefs(c["name"]) if b.get("image")]
+    if not 0 < len(briefs) <= 40:   # ponytail: cap the image downloads; a 100-print Pikachu stays a read
+        return r
+    by_key = {(b["id"].rsplit("-", 1)[0], b["localId"]): b for b in briefs}
+    sc = art_scores(c["_img"], [(k[0], {"n": k[1], "img": b["image"]}) for k, b in by_key.items()])
+    ranked = sorted(sc.items(), key=lambda kv: -kv[1])
+    if not ranked or ranked[0][1] < 40 or len(ranked) > 1 and ranked[0][1] < 2 * max(ranked[1][1], 1):
+        return r
+    (sid, n), best = ranked[0]
+    b = by_key[(sid, n)]
+    if any(st["id"] == sid for st in data["sets"]):
+        return {**r, "matches": [{"set": sid, "n": n, "name": b["name"]}], "ext": None, "sure": True, "art": best}
+    return {**r, "matches": [], "ext": _ext(b, c.get("finish", "normal"), True), "sure": True, "art": best}
 
 
 def hits_only(data):
@@ -731,7 +760,8 @@ def scan_worker():
                 base = (lambda rs: resolve_locked(data, rs, lock)) if lock else \
                        (lambda rs: resolve(data, rs, () if mixed else None, mixed))
                 strip = lambda r: {**r, "read": {k: v for k, v in r["read"].items() if k != "_img"}}
-                res_of = lambda rs: [strip(apply_art(data, c, r)) for c, r in zip(rs, base(rs))]
+                art = apply_art_hits if job.get("hits") else apply_art
+                res_of = lambda rs: [strip(art(data, c, r)) for c, r in zip(rs, base(rs))]
                 reads, empty = [], []
 
                 def one(sl):
