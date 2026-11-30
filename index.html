@@ -280,7 +280,10 @@ const money=n=>"$"+Math.round(n||0).toLocaleString();
 
 const oid=(sid,n,v)=>`${sid}|${n}|${v}`;
 const isOwned=(sid,c,v)=>{const k=oid(sid,c.n,v);return k in overrides?overrides[k]:!!c.owned[v];};
-function toggle(sid,c,v){const k=oid(sid,c.n,v);overrides[k]=!isOwned(sid,c,v);scheduleSave();}
+// every ownership change goes through setOwned so saves can send just what changed
+const dirty=new Set();
+function setOwned(k,val){overrides[k]=val;dirty.add(k);}
+function toggle(sid,c,v){const k=oid(sid,c.n,v);setOwned(k,!isOwned(sid,c,v));scheduleSave();}
 function setPacks(sid,n){packs[sid]=Math.max(0,n|0);scheduleSave();}
 
 // debounced save to server — editor only
@@ -288,10 +291,13 @@ let saveTimer=null;
 function setStatus(t){const e=document.getElementById("editstatus");if(e)e.textContent=t;}
 function scheduleSave(){if(!canEdit)return;setStatus("✎ saving…");
   clearTimeout(saveTimer);saveTimer=setTimeout(doSave,700);}
+// send only the cards this page changed (merged on the server): saving this page's whole
+// copy of the collection used to undo changes made elsewhere (another phone, a fix)
 function doSave(){
+  const sent=[...dirty], owned=Object.fromEntries(sent.map(k=>[k,overrides[k]]));
   fetch("api/state",{method:"PUT",headers:{"Content-Type":"application/json",
-    "Authorization":"Bearer "+TOKEN},body:JSON.stringify({owned:overrides,packs})})
-   .then(r=>{if(r.ok){setStatus("✎ editing · saved ✓");}
+    "Authorization":"Bearer "+TOKEN},body:JSON.stringify({owned,packs,merge:true})})
+   .then(r=>{if(r.ok){sent.forEach(k=>{if(overrides[k]===owned[k])dirty.delete(k);});setStatus("✎ editing · saved ✓");}
      else{canEdit=false;setStatus("🔒 wrong password — click to retry");}})
    .catch(()=>setStatus("⚠ offline — not saved"));}
 const price=(c,v)=>(c.prices&&c.prices[v])||0;
@@ -624,7 +630,7 @@ function fileBatch(b){
     if(!act||!r.ok&&r.pile!=="dup") continue;
     const tracked=r.card.set;
     if(tracked&&r.pile!=="dup"){const c=findCard(r.card.set,r.card.n);
-      if(!isOwned(r.card.set,c,r.v)){overrides[oid(r.card.set,r.card.n,r.v)]=true;rec.owned.push(oid(r.card.set,r.card.n,r.v));}}
+      if(!isOwned(r.card.set,c,r.v)){setOwned(oid(r.card.set,r.card.n,r.v),true);rec.owned.push(oid(r.card.set,r.card.n,r.v));}}
     if(ST.mode==="collection"&&(r.grade||!tracked||r.pile==="dup")){
       const sname=tracked?(DATA.sets.find(x=>x.id===r.card.set)||{}).name:r.card.set_name;
       jobs.push(addExtra({name:r.card.name,set_name:sname||"",n:String(r.card.n||""),card:tracked?r.card.set+"-"+r.card.n:r.card.id,
@@ -635,7 +641,7 @@ function fileBatch(b){
     const u=document.querySelector("[data-undo]");if(u)u.disabled=false;} drawStation();});
 }
 function undoFiling(){const u=ST.undo; if(!u) return;
-  u.owned.forEach(k=>{overrides[k]=false;}); if(u.owned.length) scheduleSave();
+  u.owned.forEach(k=>setOwned(k,false)); if(u.owned.length) scheduleSave();
   Promise.all(u.extras.map(delExtra)).then(()=>{ST.undo=null;saveST();stMsg=`↶ undid ${u.owned.length+u.extras.length} filings`;renderStation();});}
 
 // tap a card on the photo: confirm / pick the right card, or answer DUP?
