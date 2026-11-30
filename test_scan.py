@@ -65,4 +65,6 @@ if c:
     c.put("/api/state", json={"owned": {"y|2|normal": False}, "packs": {}, "merge": True},
           headers={"Authorization": "Bearer " + os.environ["EDIT_TOKEN"]})
     assert _j.load(open(server.STATE_FILE))["owned"] == {"x|1|normal": True, "y|2|normal": False}
+data["sets"].append({"id": "gg", "cards": [{"n": "GG39", "name": "Lumineon V"}]})
+assert server.match(data, "Lumineon V", "GG39", "GG70")[0]["n"] == "GG39"                    # prefixed numbers
 print("ok")

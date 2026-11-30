@@ -21,6 +21,7 @@ SETS = {
     "WHT": "sv10.5w", "Ascended Heros": "me02.5",
     # added after the sheet: no tab in the xlsx, start with nothing owned
     "Pitch Black": "me05", "30th Celebration": "30th", "Delta Reign": "me06",
+    "Crown Zenith": "swsh12.5", "Crown Zenith GG": "swsh12.5gg",
 }
 # order the sets appear on the page (newest-ish / your call — just the dict order)
 ORDER = list(SETS.keys())

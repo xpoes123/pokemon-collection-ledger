@@ -294,7 +294,7 @@ def match(data, name, number, total="", prefer=(), full_art=None):
         return []
     # number + set total both agree: that beats a slightly better name (a read that
     # dropped "N's" from "N's Darumaka" must not land on plain Darumaka in another set)
-    pinned = [h for h in cands if num and tot and h["n"].lstrip("0") == num and set_total(h["set"]) == tot]
+    pinned = [h for h in cands if num and tot and _num(h["n"]) == num and set_total(h["set"]) == tot]
     # ...unless that set has a clearly better name: "N's Vanillite" read with N's Vanilluxe's
     # number is still N's Vanillite
     pinned = [h for h in pinned if h["_s"] >= max(c["_s"] for c in cands if c["set"] == h["set"]) - 0.05]
@@ -308,7 +308,7 @@ def match(data, name, number, total="", prefer=(), full_art=None):
         cands = in_total
     best = max(h["_s"] for h in cands)
     cands = [h for h in cands if h["_s"] >= best - 0.05]
-    exact = [h for h in cands if num and h["n"].lstrip("0") == num]
+    exact = [h for h in cands if num and _num(h["n"]) == num]
     # the batch clearly voted for a set that has this card: a number hit elsewhere is a misread
     # (Pitch Black's Lampent 037 read as 017 = White Flare's Lampent)
     if prefer and any(h["set"] in prefer for h in cands):
