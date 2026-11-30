@@ -36,5 +36,7 @@ data["sets"][1]["cards"].append({"n": "032", "name": "N's Darumaka"})
 data["sets"][2]["cards"].append({"n": "34", "name": "Darumaka"})
 assert server.match(data, "Darumaka", "032", "217")[0]["name"] == "N's Darumaka"            # number+total beat a dropped prefix
 r = server.resolve(data, [{"name": "Darumaka", "number": "999", "total": "217", "finish": "normal"}])[0]
-assert r["matches"][0]["set"] == "c" and not r["sure"]                                       # total contradicts the set -> ask
+assert r["matches"][0]["name"] == "N's Darumaka" and not r["sure"]                         # total keeps it in-set, still ask
+r = server.resolve(data, [{"name": "Darumaka", "number": "34", "total": "102", "finish": "normal"}])[0]
+assert r["matches"][0]["set"] == "c" and r["sure"]                                          # plain Darumaka when the total says so
 print("ok")
