@@ -175,6 +175,32 @@
   .bulk-row .x{background:none;border:0;color:var(--dim);cursor:pointer;font-size:14px}
   .pill{font-family:'IBM Plex Mono',monospace;font-size:11px;padding:2px 7px;border-radius:99px;border:1px solid currentColor}
   .pill.new{color:var(--red2)} .pill.dup{color:var(--green)}
+  .st-bar{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+  .seg{display:flex;border:1px solid var(--line2);border-radius:99px;overflow:hidden}
+  .seg button{background:none;border:0;color:var(--dim);font:12px 'IBM Plex Mono',monospace;padding:6px 10px;cursor:pointer}
+  .seg button.on{background:var(--gold);color:#231a0d}
+  .st-view{position:relative;width:100%;max-height:78vh;background:#000;border-radius:10px;overflow:hidden;margin:auto}
+  .st-view video{width:100%;height:100%;object-fit:contain;display:block}
+  .st-slots{position:absolute;inset:0}
+  .st-slot{position:absolute;border:2px dashed #fff5;border-radius:8px;cursor:pointer}
+  .st-slot.occ{border-style:solid;border-color:#fffa}
+  .st-slot[style*="border-color"]{border-width:5px;border-style:solid}
+  .st-slot.unsure{animation:blink 1s infinite}
+  .st-slot.gone{opacity:.35}
+  @keyframes blink{50%{border-color:#f29a4e}}
+  .st-slot span{position:absolute;left:50%;top:-2px;transform:translate(-50%,-50%);font:700 12px 'IBM Plex Mono',monospace;
+    color:#111;padding:2px 7px;border-radius:99px;white-space:nowrap}
+  .st-slot em{position:absolute;left:3px;right:3px;bottom:3px;text-align:center;font:600 10px 'IBM Plex Mono',monospace;
+    color:#fff;background:#000b;border-radius:4px;padding:1px 3px;font-style:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .stmode #jump{display:none}
+  .st-msg{font:12px 'IBM Plex Mono',monospace;color:var(--dim);margin:8px 0;min-height:16px}
+  .st-sum{font-size:13px;color:var(--ink);margin:8px 0}
+  .st-sheet{position:absolute;left:0;right:0;bottom:0;background:var(--panel);padding:12px;border-top:1px solid var(--line2);max-height:80%;overflow:auto}
+  .st-cands{display:flex;gap:8px;overflow-x:auto;margin:8px 0}
+  .st-cands button{display:flex;gap:6px;align-items:center;background:none;border:1px solid var(--line2);border-radius:8px;
+    color:var(--ink);padding:6px;text-align:left;cursor:pointer;min-width:160px}
+  .st-cands button.on{border-color:var(--gold)}
+  .st-cands img{width:48px;border-radius:3px}
   .scan-photo{position:relative;margin:12px 0;border-radius:10px;overflow:hidden}
   .scan-photo img{width:100%;display:block}
   .ring{position:absolute;border:4px solid;border-radius:50%;box-shadow:0 0 0 2px #0008}
@@ -210,7 +236,7 @@
 
 <script>
 const LABELS={normal:"Norm",reverse:"Rev",ex:"EX",poke:"Poké",ultra:"Ultra",master:"Master",cool:"Cool"};
-let DATA, active, overrides={}, packs={};
+let DATA, active, overrides={}, packs={}, EXTRAS=[];
 let homeSort=localStorage.getItem("pkmn-sort")||"order";
 let TOKEN=localStorage.getItem("pkmn-token")||"";
 let canEdit=false;
@@ -249,25 +275,265 @@ function setActive(id){active=id;location.hash=id;render();}
 
 function render(){
   document.querySelectorAll("#jump a").forEach(a=>a.classList.toggle("active",a.dataset.id===active));
-  const showSearch=active!=="home"&&active!=="bulk";
+  const showSearch=!["home","bulk","station"].includes(active);
   document.querySelector(".controls").style.display=showSearch?"flex":"none";
   if(active==="home") return renderHome();
   if(active==="portfolio") return renderPortfolio();
+  if(active!=="station") stopStation();
+  document.body.classList.toggle("stmode",active==="station");
+  if(active==="station") return renderStation();
   if(active==="bulk") return renderBulk();
   return renderSet();
 }
+
+/* ---------- Sorting station ----------
+   Phone on the mount, looking down at a grid taped on the table. Deal cards into the grid;
+   when the view settles, every slot holding a new card is cropped from the full-res frame
+   and read as a single card, and each slot lights up with its pile. Pull the KEEPs, sweep
+   the rest, deal again: the next snap files the previous batch (undo-able).
+   Finish (normal/reverse/ball) is never guessed: you pre-split the pile and set it here. */
+const ST=(()=>{try{return JSON.parse(localStorage.getItem("pkmn-station"))||{};}catch(e){return{};}})();
+ST.layout=ST.layout||"3x4"; ST.finish=ST.finish||"normal"; ST.mode=ST.mode||"sort";
+ST.log=ST.log||[]; ST.undo=ST.undo||null;
+const saveST=()=>{try{localStorage.setItem("pkmn-station",JSON.stringify(ST));}catch(e){}};
+const LAYOUTS={"1":[1,1],"3x3":[3,3],"3x4":[3,4]};   // cols x rows, phone held portrait
+const ST_LABEL={binder:["📕 KEEP","#ff5a4e"],single:["💎 SINGLE","#f2c14e"],slab:["🛡 SLAB","#4ecdc4"],
+  bulk:["📦 STEPH","#9aa0a6"],add:["＋ ADD","#5ad17a"],dup:["DUP?","#f29a4e"],unknown:["? tap","#f29a4e"]};
+let stVideo=null, stStream=null, stTimer=null, stWake=null, stSlots=[], stBusy=false, stMsg="", stPrev=null, stStable=0;
+const stSmallW=160;
+
+function slotRects(vw,vh){
+  let [c,r]=LAYOUTS[ST.layout]; if(vw>vh&&c!==r)[c,r]=[r,c];
+  const ar=ST.layout==="1"?0.62:0.716, g=0.08;     // card w/h; the single slot also fits a slab
+  const w=Math.min(0.94*vw/(c+(c-1)*g), 0.94*vh/(r/ar+(r-1)*g)), h=w/ar;
+  const x0=(vw-(c*w+(c-1)*g*w))/2, y0=(vh-(r*h+(r-1)*g*w))/2, out=[];
+  for(let j=0;j<r;j++)for(let i=0;i<c;i++) out.push([x0+i*w*(1+g), y0+j*(h+g*w), w, h]);
+  return out;}
+// gray pixels of the slot's area in the small frame
+function regionPx(gray,W,rect,k){const [x,y,w,h]=rect.map(v=>Math.round(v*k)), out=[];
+  for(let j=y;j<y+h;j+=2)for(let i=x;i<x+w;i+=2) out.push(gray[j*W+i]||0); return out;}
+const stdev=a=>{const m=a.reduce((p,v)=>p+v,0)/a.length;return Math.sqrt(a.reduce((p,v)=>p+(v-m)*(v-m),0)/a.length);};
+const mad=(a,b)=>{let t=0;for(let i=0;i<a.length;i++)t+=Math.abs(a[i]-b[i]);return t/a.length;};
+
+function stopStation(){clearInterval(stTimer);stTimer=null;
+  if(stStream)stStream.getTracks().forEach(t=>t.stop()); stStream=null; stVideo=null;
+  if(stWake){stWake.release().catch(()=>{});stWake=null;}}
+
+function renderStation(){
+  const main=document.getElementById("main"); main.innerHTML="";
+  const sec=document.createElement("section"); sec.className="station";
+  if(!canEdit){
+    sec.innerHTML=`<div class="sethead"><h2>🎥 Sorting Station</h2></div>
+      <div class="sift"><input type="password" placeholder="edit password" data-pw>
+      <button class="sift-btn on" data-go>Unlock</button><div class="sift-hint" data-msg>The station files cards into your collection, so it needs the edit password.</div></div>`;
+    const pw=sec.querySelector("[data-pw]");
+    const go=()=>fetch("api/check",{headers:{"Authorization":"Bearer "+pw.value}}).then(r=>{
+      if(!r.ok){sec.querySelector("[data-msg]").textContent="🔒 Wrong password, try again.";return;}
+      TOKEN=pw.value;try{localStorage.setItem("pkmn-token",TOKEN);}catch(e){} canEdit=true;
+      setStatus("✎ editing"); renderStation();});
+    sec.querySelector("[data-go]").onclick=go; pw.onkeydown=e=>{if(e.key==="Enter")go();};
+    main.appendChild(sec); return;}
+  const seg=(key,opts)=>`<div class="seg">${opts.map(([v,l])=>`<button data-${key}="${v}" class="${ST[key]===v?"on":""}">${l}</button>`).join("")}</div>`;
+  sec.innerHTML=`<div class="st-bar">
+      ${seg("mode",[["sort","Sort pile"],["collection","Add to collection"]])}
+      ${seg("layout",[["1","1"],["3x3","3×3"],["3x4","3×4"]])}
+      ${seg("finish",[["normal","Normal"],["reverse","Reverse"],["poke","Poké Ball"],["master","Master Ball"]])}
+    </div>
+    <div class="st-view"><video playsinline muted autoplay></video><div class="st-slots"></div></div>
+    <div class="st-msg" data-msg></div>
+    <div class="bulk-actions"><button class="sift-btn on" data-snap>Snap now</button>
+      <button class="sift-btn" data-undo ${ST.undo?"":"disabled"}>↶ Undo last filing</button>
+      <button class="sift-btn" data-new>New session</button></div>
+    <div class="st-sum" data-sum></div>`;
+  main.appendChild(sec);
+  sec.querySelectorAll("[data-mode],[data-layout],[data-finish]").forEach(b=>b.onclick=()=>{
+    const k=b.dataset.mode?"mode":b.dataset.layout?"layout":"finish"; ST[k]=b.dataset[k]; saveST();
+    if(k!=="finish"){stSlots=[];} renderStation();});
+  sec.querySelector("[data-snap]").onclick=()=>snapStation(true);
+  sec.querySelector("[data-undo]").onclick=undoFiling;
+  sec.querySelector("[data-new]").onclick=b=>{const el=b.target;if(el.textContent!=="really?"){el.textContent="really?";return;}
+    ST.log=[];ST.undo=null;stSlots.forEach(sl=>sl.res=null);saveST();renderStation();};
+  stVideo=sec.querySelector("video");
+  const start=s=>{stStream=s;stVideo.srcObject=s;stVideo.play().catch(()=>{});
+    if(navigator.wakeLock)navigator.wakeLock.request("screen").then(w=>stWake=w).catch(()=>{});
+    clearInterval(stTimer); stTimer=setInterval(tickStation,300);};
+  if(stStream) start(stStream);
+  else navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:"environment"},width:{ideal:4096},height:{ideal:3072}}})
+    .then(start).catch(e=>{stMsg="📷 camera unavailable: "+e.message;drawStation();});
+  drawStation();
+}
+
+function tickStation(){
+  const v=stVideo; if(!v||!v.videoWidth||active!=="station") return;
+  const vw=v.videoWidth, vh=v.videoHeight, k=stSmallW/vw, W=stSmallW, H=Math.round(vh*k);
+  const rects=slotRects(vw,vh);
+  if(stSlots.length!==rects.length) stSlots=rects.map(()=>({sig:null,res:null,occ:false,changed:false}));
+  const cv=tickStation.cv||(tickStation.cv=document.createElement("canvas")); cv.width=W; cv.height=H;
+  const cx=cv.getContext("2d",{willReadFrequently:true}); cx.drawImage(v,0,0,W,H);
+  const px=cx.getImageData(0,0,W,H).data, gray=new Uint8Array(W*H);
+  for(let i=0;i<W*H;i++) gray[i]=(px[i*4]*3+px[i*4+1]*6+px[i*4+2])/10;
+  stStable=stPrev&&mad(gray,stPrev)<3?stStable+1:0; stPrev=gray;
+  rects.forEach((r,i)=>{const sl=stSlots[i]; sl.rect=r; const a=regionPx(gray,W,r,k);
+    sl.cur=a; sl.occ=stdev(a)>18;                       // white table is flat, a card is busy
+    sl.changed=sl.occ&&(!sl.sig||mad(a,sl.sig)>12);
+    if(sl.res&&!sl.occ) sl.res.gone=true;});            // pulled / swept
+  if(stStable>=4&&!stBusy&&stSlots.some(sl=>sl.changed)) snapStation(false);
+  drawStation();
+}
+
+function drawStation(){
+  const box=document.querySelector(".st-slots"), v=stVideo; if(!box) return;
+  const msg=document.querySelector("[data-msg]"); if(msg) msg.textContent=stMsg||
+    (v&&v.videoWidth?`${v.videoWidth}×${v.videoHeight} camera · ${stBusy?"reading…":stStable>=4?"steady — deal cards into the grid":"waiting for the table to settle"}`:"starting camera…");
+  if(v&&v.videoWidth){
+    box.parentElement.style.aspectRatio=v.videoWidth+"/"+v.videoHeight;
+    box.innerHTML=stSlots.map((sl,i)=>{const [x,y,w,h]=sl.rect||[0,0,0,0];
+      const r=sl.res, [lbl,col]=r&&r.pile?(r.filed?(r.gone?["",""]:["✓ filed","#666"]):ST_LABEL[r.pile]):r&&r.reading?["…","#7aa2f7"]:["",""];
+      const unsure=r&&r.pile&&!r.filed&&!r.ok;
+      return `<div class="st-slot${sl.occ?" occ":""}${r&&r.gone?" gone":""}${unsure?" unsure":""}" data-slot="${i}"
+        style="left:${x/v.videoWidth*100}%;top:${y/v.videoHeight*100}%;width:${w/v.videoWidth*100}%;height:${h/v.videoHeight*100}%;${col?"border-color:"+col:""}">
+        ${lbl?`<span style="background:${col}">${lbl}${unsure?" ?":""}</span>`:""}
+        ${r&&r.card&&!r.filed?`<em>${r.card.name}${r.price?` · $${r.price.toFixed(2)}`:""}</em>`:""}</div>`;}).join("");
+    box.querySelectorAll("[data-slot]").forEach(d=>d.onclick=()=>slotSheet(+d.dataset.slot));}
+  const sum=document.querySelector("[data-sum]"); if(sum){
+    const t={};for(const e of ST.log){t[e.pile]=t[e.pile]||{n:0,v:0};t[e.pile].n++;t[e.pile].v+=e.price||0;}
+    sum.innerHTML=`<b>This session:</b> ${ST.log.length} cards · `+Object.entries(t).map(([p,x])=>
+      `${ST_LABEL[p]?ST_LABEL[p][0]:p} ${x.n}${x.v>=1?` (${money(x.v)})`:""}`).join(" · ");}
+}
+
+// which pile a resolved slot goes to; `claimed` keeps two copies in one batch from both being KEEP
+function decide(r,claimed){
+  const tracked=r.card&&r.card.set, key=tracked?oid(r.card.set,r.card.n,r.v):r.card?(r.card.id+"|"+r.v+"|"+r.grade):"";
+  if(!r.card) return "unknown";
+  const tc=tracked&&findCard(r.card.set,r.card.n), have=tracked&&isOwned(r.card.set,tc,r.v);
+  const inExtras=EXTRAS.some(e=>(e.card===(r.card.id||r.card.set+"-"+r.card.n))&&e.v===r.v&&(e.grade||"")===r.grade);
+  if(ST.mode==="sort"){
+    if(r.grade) return "slab";
+    if(tracked&&!have&&!claimed.has(key)){claimed.add(key);return "binder";}
+    return r.price>=bulkThr?"single":"bulk";}
+  // collection mode: new to you -> ADD; already have it -> ask
+  const isNew=r.grade?!inExtras:tracked?!have:!inExtras;
+  if(isNew&&!claimed.has(key)){claimed.add(key);return "add";}
+  return "dup";
+}
+// server slot result -> {card, v, grade, price, ok, cands}
+function slotCard(x){
+  const g=x.read.grader?`${x.read.grader} ${x.read.grade}`.trim():"";
+  const cands=x.matches.map(m=>{const c=findCard(m.set,m.n);return c&&{set:m.set,n:m.n,name:c.name,img:imgsrc(c)};}).filter(Boolean);
+  if(x.ext) cands.push({id:x.ext.id,name:x.ext.name,n:x.ext.n,set_name:x.ext.set_name,img:x.ext.img&&x.ext.img+"/low.webp",price:x.ext.price});
+  return {read:x.read,grade:g,cands,ok:x.sure,card:cands[0]||null};}
+function priceOf(r){
+  if(!r.card) return 0;
+  if(r.card.set){const c=findCard(r.card.set,r.card.n);r.v=finishToVariant(c,ST.finish);return price(c,r.v);}
+  r.v=ST.finish==="normal"?"normal":"reverse"; return r.card.price||0;}
+function settle(r,claimed){r.price=priceOf(r);r.pile=decide(r,claimed);}
+
+function snapStation(manual){
+  const v=stVideo; if(stBusy||!v||!v.videoWidth) return;
+  const todo=stSlots.map((sl,i)=>[sl,i]).filter(([sl])=>manual?sl.occ:sl.changed);
+  if(!todo.length){if(manual){stMsg="No cards in the grid";setTimeout(()=>{stMsg="";},2000);} return;}
+  fileBatch();                                       // dealing again = the last batch is sorted
+  const full=document.createElement("canvas"); full.width=v.videoWidth; full.height=v.videoHeight;
+  full.getContext("2d").drawImage(v,0,0);
+  const slots=todo.map(([sl,i])=>{
+    const [x,y,w,h]=sl.rect, m=0.1*w, cx=Math.max(0,x-m), cy=Math.max(0,y-m);
+    const cw=Math.min(full.width,x+w+m)-cx, ch=Math.min(full.height,y+h+m)-cy, k=Math.min(1,1000/ch);
+    const c=document.createElement("canvas"); c.width=cw*k; c.height=ch*k;
+    c.getContext("2d").drawImage(full,cx,cy,cw,ch,0,0,c.width,c.height);
+    sl.sig=sl.cur; sl.res={reading:true};
+    return {slot:i,img:c.toDataURL("image/jpeg",0.88).split(",")[1]};});
+  stBusy=true; drawStation();
+  fetch("api/scan",{method:"POST",headers:authHdr(),body:JSON.stringify({slots})})
+    .then(r=>{if(r.status===401){canEdit=false;throw new Error("password rejected");}return r.json();})
+    .then(j=>{if(j.error)throw new Error(j.error);
+      return pollScan(j.id,w=>{stMsg="⏳ "+waitText(w);drawStation();});})
+    .then(j=>{stMsg=""; const claimed=new Set(), byslot={};
+      for(const x of j.slots) byslot[x.slot]=x;
+      for(const [sl,i] of todo){const x=byslot[i];
+        sl.res=x?slotCard(x):{card:null,cands:[],ok:false,read:null,grade:""}; settle(sl.res,claimed);
+        ST.log.push({pile:sl.res.pile,price:sl.res.price,name:sl.res.card&&sl.res.card.name}); sl.res.logi=ST.log.length-1;}
+      saveST();})
+    .catch(e=>{stMsg="⚠ "+e.message+(canEdit?"":" — re-enter it");todo.forEach(([sl])=>{sl.res=null;sl.sig=null;});
+      if(!canEdit) renderStation();})
+    .then(()=>{stBusy=false;drawStation();});
+}
+
+// apply every unfiled result: KEEP/ADD mark owned or join the portfolio. Unsure KEEP/ADD
+// and unanswered DUP? are skipped (never file a guess).
+function fileBatch(){
+  const rec={owned:[],extras:[]}, jobs=[];
+  for(const sl of stSlots){const r=sl.res; if(!r||!r.pile||r.filed) continue; r.filed=true;
+    const act=r.pile==="binder"||r.pile==="add"||r.pile==="dup"&&r.copy;
+    if(!act||!r.ok&&r.pile!=="dup") continue;
+    const tracked=r.card.set;
+    if(tracked&&r.pile!=="dup"){const c=findCard(r.card.set,r.card.n);
+      if(!isOwned(r.card.set,c,r.v)){overrides[oid(r.card.set,r.card.n,r.v)]=true;rec.owned.push(oid(r.card.set,r.card.n,r.v));}}
+    if(ST.mode==="collection"&&(r.grade||!tracked||r.pile==="dup")){
+      const sname=tracked?(DATA.sets.find(x=>x.id===r.card.set)||{}).name:r.card.set_name;
+      jobs.push(addExtra({name:r.card.name,set_name:sname||"",n:String(r.card.n||""),card:tracked?r.card.set+"-"+r.card.n:r.card.id,
+        set:tracked||"",v:r.v,grade:r.grade,price:r.price||0,img:r.card.img||""}).then(x=>rec.extras.push(x.id)));}}
+  if(rec.owned.length) scheduleSave();
+  Promise.all(jobs).catch(e=>{stMsg="⚠ "+e.message;}).then(()=>{if(rec.owned.length||rec.extras.length){ST.undo=rec;saveST();
+    const u=document.querySelector("[data-undo]");if(u)u.disabled=false;}});
+}
+function undoFiling(){const u=ST.undo; if(!u) return;
+  u.owned.forEach(k=>{overrides[k]=false;}); if(u.owned.length) scheduleSave();
+  Promise.all(u.extras.map(delExtra)).then(()=>{ST.undo=null;saveST();stMsg=`↶ undid ${u.owned.length+u.extras.length} filings`;renderStation();});}
+
+// tap a slot: confirm / pick the right card, or answer DUP?
+function slotSheet(i){
+  const sl=stSlots[i], r=sl&&sl.res; if(!r||!r.pile||r.filed) return;
+  const box=document.querySelector(".st-view"), sh=document.createElement("div"); sh.className="st-sheet";
+  const read=r.read?`read “${r.read.name} ${r.read.number}${r.read.total?"/"+r.read.total:""}”`:"couldn't read this card";
+  sh.innerHTML=`<div class="sift-hint">${read}</div>
+    ${r.pile==="dup"?`<p>You already have this${r.grade?" slab":""}. Add another copy to the portfolio?</p>
+      <div class="bulk-actions"><button class="sift-btn on" data-copy>＋ Add copy</button><button class="sift-btn" data-skip>Skip</button></div>`:""}
+    <div class="st-cands">${r.cands.map((c,j)=>`<button data-c="${j}" class="${c===r.card?"on":""}">
+      ${c.img?`<img src="${c.img}" alt="">`:""}<span>${c.name} #${c.n}<br><small>${c.set?DATA.sets.find(x=>x.id===c.set).name:c.set_name}</small></span></button>`).join("")}</div>
+    <div class="bulk-actions"><button class="sift-btn" data-none>Not any of these: skip it</button><button class="sift-btn" data-close>Close</button></div>`;
+  box.appendChild(sh);
+  const done=()=>{sh.remove();ST.log[r.logi]={pile:r.pile,price:r.price,name:r.card&&r.card.name};saveST();drawStation();};
+  sh.querySelectorAll("[data-c]").forEach(b=>b.onclick=()=>{r.card=r.cands[+b.dataset.c];r.ok=true;
+    const claimed=new Set(stSlots.filter(x=>x!==sl&&x.res&&(x.res.pile==="binder"||x.res.pile==="add")&&!x.res.filed)
+      .map(x=>x.res.card.set?oid(x.res.card.set,x.res.card.n,x.res.v):x.res.card.id+"|"+x.res.v+"|"+x.res.grade));
+    settle(r,claimed);done();});
+  const cp=sh.querySelector("[data-copy]"); if(cp) cp.onclick=()=>{r.copy=true;r.ok=true;done();};
+  const sk=sh.querySelector("[data-skip]"); if(sk) sk.onclick=()=>{r.copy=false;done();};
+  sh.querySelector("[data-none]").onclick=()=>{r.card=null;r.pile="unknown";r.filed=true;done();};
+  sh.querySelector("[data-close]").onclick=()=>sh.remove();
+}
+
+// Portfolio = the static chase list + extras (slabs, untracked singles, extra copies).
+// Same rule as server.py worth(): every owned master-set card already counts at raw price,
+// so a portfolio card owned in its set adds nothing, and a slab of an owned master-set
+// card adds only its graded price minus that raw price.
+function pfItems(){
+  const setName=id=>{const s=DATA.sets.find(x=>x.id===id);return s?s.name:id;};
+  const out=[];
+  for(const c of DATA.portfolio||[]){
+    const tc=findCard(c.id,c.n), counted=!!tc&&tc.variants.some(v=>isOwned(c.id,tc,v));
+    out.push({name:c.name,sub:`${c.setlabel||setName(c.id)} · ${c.rarity}`,img:c.img?imgsrc(c):null,
+      price:c.price||0,add:counted?0:(c.price||0),note:counted?"counted in master set":""});}
+  for(const e of EXTRAS){
+    const price=(!e.grade&&(DATA.extra_prices||{})[e.card+"|"+e.v])||e.price||0, tc=findCard(e.set,e.n);
+    const add=e.grade&&tc&&isOwned(e.set,tc,e.v)?Math.max(price-(tc.prices[e.v]||0),0):price;
+    out.push({name:e.name,sub:`${e.set_name||""}${e.n?" #"+e.n:""} · ${e.grade||"raw"}`,
+      img:e.img?(e.img.startsWith("img/")?e.img:e.img+"/low.webp"):null,price,add,extra:e,
+      note:add<price?"raw counted in master set":""});}
+  return out;}
+const pfValue=()=>pfItems().reduce((a,c)=>a+c.add,0);
 
 function renderHome(){
   const main=document.getElementById("main"); main.innerHTML="";
   let gh=0,gt=0,gown=0,gneed=0;
   DATA.sets.forEach(s=>{const st=setStats(s);gh+=st.have;gt+=st.tot;gown+=st.own;gneed+=st.need;});
-  const pfVal=(DATA.portfolio||[]).reduce((a,c)=>a+(c.price||0),0);
+  const pfVal=pfValue(), pfN=pfItems().length;
   const totWorth=gown+pfVal;
   const el=document.createElement("section");
   el.innerHTML=`
     <div class="stats">
       <div class="stat" style="animation-delay:0s"><div class="k">Collection worth</div><div class="v" style="color:var(--gold)">${money(totWorth)}</div></div>
-      <div class="stat" style="animation-delay:.05s"><div class="k">Chase portfolio · ${(DATA.portfolio||[]).length} cards</div><div class="v" style="color:var(--gold)">${money(pfVal)}</div></div>
+      <div class="stat" style="animation-delay:.05s"><div class="k">Portfolio · ${pfN} cards <small>(beyond master sets)</small></div><div class="v" style="color:var(--gold)">${money(pfVal)}</div></div>
       <div class="stat" style="animation-delay:.1s"><div class="k">Variants owned</div><div class="v">${gh}<small> / ${gt} · ${Math.round(gh/gt*100)}%</small></div></div>
       <div class="stat" style="animation-delay:.15s"><div class="k">Cost to finish all</div><div class="v" style="color:var(--red2)">${money(gneed)}</div></div>
       <div class="stat" style="animation-delay:.2s"><div class="k">Packs opened</div><div class="v" style="color:var(--teal)">${totalPacks()}<small> approx</small></div></div>
@@ -288,8 +554,11 @@ function renderHome(){
   const pc=document.createElement("a");
   pc.className="setcard star"; pc.onclick=()=>setActive("portfolio");
   pc.innerHTML=`<h3>✦ Chase Portfolio</h3>
-    <div class="meta"><span>${(DATA.portfolio||[]).length} illustration &amp; special rares</span><span style="color:var(--gold)">${money(pfVal)}</span></div>`;
+    <div class="meta"><span>${pfN} chase cards, slabs &amp; singles</span><span style="color:var(--gold)">${money(pfVal)}</span></div>`;
   wrap.appendChild(pc);
+  const stn=document.createElement("a"); stn.className="setcard star"; stn.onclick=()=>setActive("station");
+  stn.innerHTML=`<h3>🎥 Sorting Station</h3><div class="meta"><span>phone on the mount → deal, sort, file</span><span>${ST.log.length||""}</span></div>`;
+  wrap.appendChild(stn);
   if(canEdit){const bk=document.createElement("a");
     bk.className="setcard star"; bk.onclick=()=>setActive("bulk");
     bk.innerHTML=`<h3>📷 Scan &amp; Sort</h3><div class="meta"><span>photo a pile → binder / singles / slabs / bulk</span><span>${BULK.items.length||""}</span></div>`;
@@ -552,28 +821,43 @@ function renderBulk(){
 function renderPortfolio(){
   const q=document.getElementById("q").value.trim().toLowerCase();
   const main=document.getElementById("main"); main.innerHTML="";
-  const pf=(DATA.portfolio||[]).filter(c=>!q||c.name.toLowerCase().includes(q));
-  const total=(DATA.portfolio||[]).reduce((a,c)=>a+(c.price||0),0);
-  const setName=id=>{const s=DATA.sets.find(x=>x.id===id);return s?s.name:id;};
+  const all=pfItems(), pf=all.filter(c=>!q||c.name.toLowerCase().includes(q));
   const sec=document.createElement("section");
-  sec.innerHTML=`<div class="sethead"><h2 style="color:var(--gold)">✦ Chase Portfolio</h2>
-    <span class="val"><b>${money(total)}</b> · ${(DATA.portfolio||[]).length} cards</span></div>
+  sec.innerHTML=`<div class="sethead"><h2 style="color:var(--gold)">✦ Portfolio</h2>
+    <span class="val"><b>${money(pfValue())}</b> · ${all.length} cards</span></div>
+    <div class="sift-hint">Value shown is what each card adds beyond your master sets.${canEdit?" Tap a slab's price to set its graded value.":""}</div>
     <div class="grid"></div>`;
   const grid=sec.querySelector(".grid");
-  for(const c of pf){
+  for(const c of pf.sort((a,b)=>b.price-a.price)){
     const el=document.createElement("div"); el.className="card done";
-    const img=c.img?`<img loading="lazy" src="${imgsrc(c)}" alt="">`
-      :`<div class="noart"><b>◓</b>no art</div>`;
+    const img=c.img?`<img loading="lazy" src="${c.img}" alt="">`:`<div class="noart"><b>◓</b>no art</div>`;
     el.innerHTML=`<div class="imgwrap">${img}</div>
       <div class="cname" title="${c.name}">${c.name}</div>
-      <div class="cnum">${c.setlabel||setName(c.id)} · ${c.rarity}</div>
-      <div class="cprice"><b>${c.price?money(c.price):"—"}</b></div>`;
+      <div class="cnum">${c.sub}</div>
+      <div class="cprice"><b data-price>${c.price?money(c.price):"—"}</b>${c.note?` <span class="mono" style="color:var(--dim);font-size:10px">${c.note}</span>`:""}
+        ${c.extra&&canEdit?'<button class="x" data-del title="remove from portfolio">✕</button>':""}</div>`;
+    if(c.extra&&canEdit){
+      const e=c.extra;
+      el.querySelector("[data-price]").onclick=ev=>{
+        const inp=document.createElement("input"); inp.type="number"; inp.step="0.01"; inp.value=e.price||0;
+        inp.style.width="80px"; ev.target.replaceWith(inp); inp.focus();
+        inp.onchange=()=>editExtra(e.id,{price:+inp.value||0}).then(renderPortfolio);};
+      const del=el.querySelector("[data-del]");
+      del.onclick=()=>{if(del.textContent!=="delete?"){del.textContent="delete?";return;}
+        delExtra(e.id).then(renderPortfolio);};}
     grid.appendChild(el);
   }
   if(!pf.length) grid.innerHTML='<p class="empty">Nothing matches.</p>';
   main.appendChild(sec);
   window.scrollTo(0,0); updateOverall();
 }
+const authHdr=()=>({"Content-Type":"application/json","Authorization":"Bearer "+TOKEN});
+function addExtra(e){return fetch("api/extras",{method:"POST",headers:authHdr(),body:JSON.stringify(e)})
+  .then(r=>{if(!r.ok)throw new Error("add failed ("+r.status+")");return r.json();}).then(x=>{EXTRAS.push(x);return x;});}
+function editExtra(id,patch){return fetch("api/extras/"+id,{method:"PATCH",headers:authHdr(),body:JSON.stringify(patch)})
+  .then(r=>r.json()).then(x=>{const i=EXTRAS.findIndex(e=>e.id===id);if(i>=0)EXTRAS[i]=x;});}
+function delExtra(id){return fetch("api/extras/"+id,{method:"DELETE",headers:authHdr()})
+  .then(()=>{EXTRAS=EXTRAS.filter(e=>e.id!==id);});}
 
 function cardEl(sid,c){
   const el=document.createElement("div");
@@ -641,14 +925,14 @@ function login(){const p=prompt("Edit password:");if(!p)return;
 
 Promise.all([
   fetch("data.json",{cache:"no-cache"}).then(r=>r.json()),
-  fetch("api/state",{cache:"no-cache"}).then(r=>r.ok?r.json():{owned:{},packs:{}}).catch(()=>({owned:{},packs:{}}))
+  fetch("api/state",{cache:"no-cache"}).then(r=>r.ok?r.json():{owned:{},packs:{},extras:[]}).catch(()=>({owned:{},packs:{},extras:[]}))
 ]).then(([d,state])=>{
-  DATA=d; overrides=state.owned||{}; packs=state.packs||{};
+  DATA=d; overrides=state.owned||{}; packs=state.packs||{}; EXTRAS=state.extras||[];
   canEdit=!!TOKEN;
   setStatus(canEdit?"✎ editing":"🔒 Edit");
   document.getElementById("editstatus").onclick=()=>{if(!canEdit)login();};
   const fromHash=location.hash.slice(1);
-  const ids=["home","portfolio","bulk",...d.sets.map(s=>s.id)];
+  const ids=["home","portfolio","bulk","station",...d.sets.map(s=>s.id)];
   active=ids.includes(fromHash)?fromHash:"home";
   const tabs=[`<a data-id="home" class="special">🏠 Home</a>`,
     `<a data-id="portfolio" class="special">★ Portfolio</a>`,

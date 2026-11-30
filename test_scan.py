@@ -12,7 +12,7 @@ assert match(data, "Misread", "199") == []                                      
 assert match(data, "Charizardex", "199/165")[0]["set"] == "a"                                  # OCR slop
 assert match(data, "Anything", "") == []
 import server
-server.set_total = lambda sid: {"a": "165", "c": "102"}.get(sid)
+server.set_total = lambda sid: {"a": "165", "b": "217", "c": "102"}.get(sid)
 data["sets"].append({"id": "c", "cards": [{"n": "4", "name": "Charizard ex"}]})
 data["sets"][0]["cards"].append({"n": "4", "name": "Charizard ex"})
 assert server.match(data, "Charizard ex", "4", "102")[0]["set"] == "c"                         # total picks the set
@@ -22,4 +22,19 @@ assert server.match(data, "Charizard ex", "70", "165")[0]["n"] == "006"         
 assert server.match(data, "Charizard ex", "198", "165")[0]["n"] == "199"                      # near a secret print -> secret
 assert server.match(data, "Charizard ex", "240", "165")[0]["n"] == "006"                      # junk past the total -> regular
 assert server.match(data, "Ivysaur", "", "", prefer=("b",))[0]["set"] == "b"                   # photo's set wins
+assert server.match(data, "Charizard ex", "0736", "165", full_art=True)[0]["n"] == "199"       # full art -> the IR print
+assert server.match(data, "Charizard ex", "247", "165", full_art=False)[0]["n"] == "006"       # window art -> regular
+# worth: each card counts once — portfolio cards owned in a set add nothing, a slab of an
+# owned set card adds graded minus raw, untracked extras add their price
+wd = {"sets": [{"id": "a", "name": "A", "cards": [{"n": "1", "owned": {}, "variants": ["normal"], "prices": {"normal": 10}}]}],
+      "portfolio": [{"id": "a", "n": "1", "name": "x", "price": 10}, {"id": "zz", "n": "9", "name": "y", "price": 5}]}
+st = {"owned": {"a|1|normal": True}, "packs": {}, "extras": [
+    {"name": "slab", "set": "a", "n": "1", "v": "normal", "grade": "PSA 10", "price": 50},
+    {"name": "vintage", "card": "base1-10", "v": "normal", "grade": "", "price": 30}]}
+assert server.worth(wd, st)["total_usd"] == 10 + 0 + 5 + 40 + 30
+data["sets"][1]["cards"].append({"n": "032", "name": "N's Darumaka"})
+data["sets"][2]["cards"].append({"n": "34", "name": "Darumaka"})
+assert server.match(data, "Darumaka", "032", "217")[0]["name"] == "N's Darumaka"            # number+total beat a dropped prefix
+r = server.resolve(data, [{"name": "Darumaka", "number": "999", "total": "217", "finish": "normal"}])[0]
+assert r["matches"][0]["set"] == "c" and not r["sure"]                                       # total contradicts the set -> ask
 print("ok")

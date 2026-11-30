@@ -2,8 +2,10 @@
 """Tiny state API for the Pokémon tracker so stats are shared (everyone sees the
 same collection) but only someone who knows the edit password can write.
 
-GET  /api/state            -> {"owned": {...}, "packs": {...}}   (public)
-PUT  /api/state            -> write state; requires  Authorization: Bearer <EDIT_TOKEN>
+GET  /api/state            -> {"owned": {...}, "packs": {...}, "extras": [...]}   (public)
+PUT  /api/state            -> write owned+packs; requires  Authorization: Bearer <EDIT_TOKEN>
+POST/PATCH/DELETE /api/extras[/<id>] -> portfolio cards outside the master sets (slabs,
+                              untracked singles, extra copies); editors only
 
 EDIT_TOKEN is the shared edit password (e.g. "pokemon") — any computer that types
 it in the browser gets write access. Not adversarial; just keeps viewers read-only.
@@ -19,17 +21,24 @@ from flask import Flask, request, jsonify, send_from_directory
 STATE_FILE = os.environ.get("STATE_FILE", os.path.join(os.path.dirname(__file__), "state.json"))
 DATA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data.json")
 EDIT_TOKEN = os.environ["EDIT_TOKEN"]          # required — no default, fail loud
-DEFAULT = {"owned": {}, "packs": {}}
+DEFAULT = {"owned": {}, "packs": {}, "extras": []}
 
 app = Flask(__name__)
+
+
+state_lock = threading.Lock()  # read-modify-write of state.json across request threads
 
 
 def load():
     try:
         with open(STATE_FILE) as f:
-            return json.load(f)
+            return {**DEFAULT, **json.load(f)}
     except (FileNotFoundError, json.JSONDecodeError):
-        return dict(DEFAULT)
+        return json.loads(json.dumps(DEFAULT))
+
+
+def authed():
+    return request.headers.get("Authorization", "") == f"Bearer {EDIT_TOKEN}"
 
 
 def save(state):
@@ -46,38 +55,111 @@ def get_state():
     return jsonify(load())
 
 
-@app.get("/api/value")
-def get_value():
-    """Collection worth, same math as the page's "Collection worth" (owned set cards +
-    chase portfolio). finance reads total_usd daily."""
-    with open(DATA_FILE) as f:
-        data = json.load(f)
-    overrides = load()["owned"]
+def worth(data, state):
+    """Collection worth, the same math as the page's "Collection worth" (index.html
+    worth()). Every owned master-set card counts once at its raw price. The static chase
+    portfolio and the extras then only add what isn't already counted: a portfolio card
+    owned in its set adds nothing, and a slab of an owned master-set card adds its graded
+    price minus the raw price already in the set."""
+    owned = state["owned"]
+    is_owned = lambda sid, c, v: owned.get(f"{sid}|{c['n']}|{v}", c["owned"].get(v, False))
+    cards = {(s["id"], c["n"]): c for s in data["sets"] for c in s["cards"]}
     sets, gown = [], 0.0
     for s in data["sets"]:
         own = need = 0.0
         for c in s["cards"]:
             for v in c["variants"]:
                 p = c["prices"].get(v) or 0
-                if overrides.get(f"{s['id']}|{c['n']}|{v}", c["owned"].get(v, False)):
+                if is_owned(s["id"], c, v):
                     own += p
                 else:
                     need += p
         sets.append({"name": s["name"], "owned_value": round(own, 2), "cost_to_finish": round(need, 2)})
         gown += own
-    pf = [{"name": c["name"], "grade": c.get("rarity"), "price_usd": c.get("price") or 0}
-          for c in data.get("portfolio", [])]
+    pf = []
+    for c in data.get("portfolio", []):
+        tc = cards.get((c.get("id"), c.get("n")))
+        counted = bool(tc) and any(is_owned(c["id"], tc, v) for v in tc["variants"])
+        pf.append({"name": c["name"], "grade": c.get("rarity"), "price_usd": 0 if counted else c.get("price") or 0})
+    xp = data.get("extra_prices", {})
+    for e in state["extras"]:
+        price = (xp.get(f"{e.get('card')}|{e.get('v')}") if not e.get("grade") else None) or e.get("price") or 0
+        tc = cards.get((e.get("set"), e.get("n")))
+        if e.get("grade") and tc and is_owned(e["set"], tc, e.get("v")):
+            price = max(price - (tc["prices"].get(e.get("v")) or 0), 0)
+        pf.append({"name": e["name"], "grade": e.get("grade") or "raw", "price_usd": round(price, 2)})
     pf_total = sum(c["price_usd"] for c in pf)
-    return jsonify(as_of=data.get("prices_as_of"), total_usd=round(gown + pf_total, 2),
-                   sets=sets, portfolio=pf, portfolio_total_usd=round(pf_total, 2))
+    return {"as_of": data.get("prices_as_of"), "total_usd": round(gown + pf_total, 2),
+            "sets": sets, "portfolio": pf, "portfolio_total_usd": round(pf_total, 2)}
+
+
+@app.get("/api/value")
+def get_value():
+    """finance reads total_usd daily."""
+    with open(DATA_FILE) as f:
+        data = json.load(f)
+    return jsonify(worth(data, load()))
+
+
+@app.get("/api/check")
+def check():
+    """Is this edit password right? Lets the station stop before you deal anything."""
+    return (jsonify(ok=True), 200) if authed() else (jsonify(error="unauthorized"), 401)
+
+
+EXTRA_FIELDS = {"name": str, "set_name": str, "n": str, "card": str, "set": str, "v": str,
+                "grade": str, "price": (int, float), "img": str}
+
+
+@app.post("/api/extras")
+def add_extra():
+    if not authed():
+        return jsonify(error="unauthorized"), 401
+    body = request.get_json(silent=True) or {}
+    e = {k: body[k] for k, t in EXTRA_FIELDS.items() if isinstance(body.get(k), t)}
+    if not e.get("name"):
+        return jsonify(error="need at least a name"), 400
+    e.update(id=uuid.uuid4().hex[:10], added=time.strftime("%Y-%m-%d"))
+    with state_lock:
+        st = load()
+        st["extras"].append(e)
+        save(st)
+    return jsonify(e)
+
+
+@app.patch("/api/extras/<eid>")
+def edit_extra(eid):
+    if not authed():
+        return jsonify(error="unauthorized"), 401
+    body = request.get_json(silent=True) or {}
+    with state_lock:
+        st = load()
+        e = next((x for x in st["extras"] if x["id"] == eid), None)
+        if e is None:
+            return jsonify(error="unknown"), 404
+        e.update({k: body[k] for k in ("price", "grade") if isinstance(body.get(k), EXTRA_FIELDS[k])})
+        save(st)
+    return jsonify(e)
+
+
+@app.delete("/api/extras/<eid>")
+def delete_extra(eid):
+    if not authed():
+        return jsonify(error="unauthorized"), 401
+    with state_lock:
+        st = load()
+        st["extras"] = [x for x in st["extras"] if x["id"] != eid]
+        save(st)
+    return jsonify(ok=True)
 
 
 SCAN_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["cards"],
                "properties": {"cards": {"type": "array", "items": {
                    "type": "object", "additionalProperties": False,
-                   "required": ["name", "number", "total", "finish", "grader", "grade", "box"],
+                   "required": ["name", "number", "total", "full_art", "finish", "grader", "grade", "box"],
                    "properties": {"name": {"type": "string"}, "number": {"type": "string"},
                                   "total": {"type": "string"},
+                                  "full_art": {"type": "boolean"},
                                   "finish": {"type": "string",
                                              "enum": ["normal", "reverse", "poke", "master"]},
                                   "grader": {"type": "string",
@@ -89,7 +171,9 @@ SCAN_PROMPT = ("Every Pokémon TCG card visible in this photo (one card, a table
                "page, or graded slabs), in reading order. For each: the name exactly as printed "
                "(e.g. \"Charizard ex\"); the collector number printed small in the bottom-left "
                "corner (NOT the HP at the top right), split at the slash: number=\"199\" and "
-               "total=\"165\" from \"199/165\" (total empty if there is no slash); "
+               "total=\"165\" from \"199/165\" (total empty if there is no slash); full_art: true "
+               "if the artwork covers the whole card (illustration rare, special art, gold) and "
+               "false for a normal card with the picture in a window; "
                "the finish: \"reverse\" if the holo shine is on the card body rather than the art, "
                "\"poke\" or \"master\" if that reverse foil has a Poké Ball or Master Ball pattern, "
                "else \"normal\". If the card is sealed in a graded slab, grader is the company on "
@@ -100,6 +184,8 @@ SCAN_PROMPT = ("Every Pokémon TCG card visible in this photo (one card, a table
 
 
 TILE_NOTE = " This is a crop of a bigger photo: skip any card cut off by the image edge."
+SLOT_NOTE = (" This is one slot of a sorting grid: report only the single card (or slab) in "
+             "the middle; ignore slivers of neighbouring cards at the edges.")
 
 
 def _norm(name):
@@ -123,12 +209,19 @@ def set_total(setid):
     return _num(str(((tcgdex("sets/" + setid) or {}).get("cardCount") or {}).get("official", "")))
 
 
-def match(data, name, number, total="", prefer=()):
+def _secret(h):
+    """IR/SIR/gold prints are numbered past the set's official total."""
+    st = int(set_total(h["set"]) or 0)
+    return bool(st) and int(_num(h["n"]) or 0) > st
+
+
+def match(data, name, number, total="", prefer=(), full_art=None):
     """Tracked-set cards for a read, best first. The name is the reliable part of a read
     (numbers get confused with HP on small/far cards), so: cards named like this, an
     exact number hit wins outright; otherwise narrow to the set whose official total was
     read (or the photo's majority set, `prefer`) and take the print nearest the read number
-    on the same side of the total (regular vs secret/IR). Tolerates OCR slop: "181/167",
+    on the same side of the total (regular vs secret/IR: the full_art read decides, else the
+    number). Tolerates OCR slop: "181/167",
     "Greedentex" ~ "Greedent ex". Empty when nothing tracked has this name."""
     num, tot = _num(number), _num(total)
     want = _norm(name)
@@ -140,6 +233,11 @@ def match(data, name, number, total="", prefer=()):
                 cands.append({"set": s["id"], "n": c["n"], "name": c["name"], "_s": sc})
     if not cands:
         return []
+    # number + set total both agree: that beats a slightly better name (a read that
+    # dropped "N's" from "N's Darumaka" must not land on plain Darumaka in another set)
+    pinned = [h for h in cands if num and tot and h["n"].lstrip("0") == num and set_total(h["set"]) == tot]
+    if pinned:
+        return [{k: v for k, v in h.items() if k != "_s"} for h in sorted(pinned, key=lambda h: -h["_s"])]
     best = max(h["_s"] for h in cands)
     cands = [h for h in cands if h["_s"] >= best - 0.05]
     exact = [h for h in cands if num and h["n"].lstrip("0") == num]
@@ -153,16 +251,14 @@ def match(data, name, number, total="", prefer=()):
                  [h for h in cands if h["set"] in prefer] or cands
         n = int(num) if num else 0
 
-        # a read number past the set total means an IR/secret print, but only trust that
-        # when it lands within a few of a real one: a junk read must not promote a common
-        # to a $100 card
-        def is_secret(h):
-            st = int(set_total(h["set"]) or 0)
-            return bool(st) and int(_num(h["n"]) or 0) > st
-        secret = any(is_secret(h) and abs(int(_num(h["n"]) or 0) - n) <= 3 for h in in_set)
+        # full art vs picture-in-a-window is easy to see, so it picks regular vs IR/secret.
+        # Without it, a number past the total only counts when it lands within a few of a
+        # real secret print: a junk read must not promote a common to a $100 card.
+        secret = full_art if full_art is not None else \
+            any(_secret(h) and abs(int(_num(h["n"]) or 0) - n) <= 3 for h in in_set)
 
         def key(h):
-            return (is_secret(h) != secret, abs(int(_num(h["n"]) or 0) - n))
+            return (_secret(h) != secret, abs(int(_num(h["n"]) or 0) - n))
         pool = sorted(in_set, key=key)
     return [{k: v for k, v in h.items() if k != "_s"} for h in pool]
 
@@ -196,9 +292,17 @@ def resolve(data, cards):
             break
     out = []
     for c in cards:
-        m = match(data, c["name"], c["number"], c.get("total", ""), prefer)
-        out.append({"read": c, "matches": m,
-                    "ext": None if m else lookup(c["name"], c["number"], c.get("total", ""), c["finish"])})
+        m = match(data, c["name"], c["number"], c.get("total", ""), prefer, c.get("full_art"))[:3]
+        ext = None if m else lookup(c["name"], c["number"], c.get("total", ""), c["finish"])
+        # sure = the number agrees, or the name is exact and only one print of it in that set
+        # is on the read's side (regular vs full art); the station asks about the rest
+        twins = [h for h in m if h["set"] == m[0]["set"] and h["name"] == m[0]["name"]
+                 and _secret(h) == _secret(m[0])] if m else []
+        tot = _num(c.get("total", ""))
+        sure = bool(m) and (not tot or set_total(m[0]["set"]) == tot) and \
+            (_num(m[0]["n"]) == _num(c["number"]) or _norm(m[0]["name"]) == _norm(c["name"]) and len(twins) == 1) or \
+            bool(ext) and ext["alts"] == 1
+        out.append({"read": c, "matches": m, "ext": ext, "sure": sure})
     return out
 
 
@@ -226,10 +330,10 @@ def tv_busy():
     return f"TV is using the GPU ({active})" if active in TV_GPU_APPS else None
 
 
-def _read(img, tile=False):
+def _read(img, note=""):
     body = {"model": OLLAMA_MODEL, "stream": False, "think": False, "format": SCAN_SCHEMA,
             "keep_alive": "5m", "options": {"temperature": 0, "num_ctx": 8192},
-            "messages": [{"role": "user", "content": SCAN_PROMPT + (TILE_NOTE if tile else ""),
+            "messages": [{"role": "user", "content": SCAN_PROMPT + note,
                           "images": [base64.standard_b64encode(img).decode()]}]}
     req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", json.dumps(body).encode(),
                                  {"Content-Type": "application/json"})
@@ -259,7 +363,7 @@ def read_cards(img):
             tw, th = tile.size
             buf = io.BytesIO()
             tile.save(buf, "JPEG", quality=90)
-            for c in _read(buf.getvalue(), tile=True):
+            for c in _read(buf.getvalue(), TILE_NOTE):
                 b = c.get("box") or []
                 if len(b) != 4 or (b[0] < 8 and x) or (b[1] < 8 and y) or \
                         (b[2] > 992 and x + tw < W) or (b[3] > 992 and y + th < H):
@@ -289,39 +393,60 @@ def scan_worker():
                     JOBS[j]["why"] = why
             time.sleep(60)
             continue
-        jid, path = queued[0], os.path.join(SCAN_DIR, queued[0] + ".jpg")
+        jid = queued[0]
+        path = next(os.path.join(SCAN_DIR, jid + ext) for ext in (".jpg", ".slots.json")
+                    if os.path.exists(os.path.join(SCAN_DIR, jid + ext)))
         try:
-            with open(path, "rb") as f:
-                got = read_cards(f.read())
             with open(DATA_FILE) as f:
                 data = json.load(f)
-            res = {"status": "done", "cards": resolve(data, got)}
-        except Exception as e:  # Ollama down/garbled: keep the photo, retry in a minute
+            if path.endswith(".jpg"):
+                with open(path, "rb") as f:
+                    res = {"status": "done", "cards": resolve(data, read_cards(f.read()))}
+            else:  # station batch: one crop per occupied grid slot, read as a single card
+                with open(path) as f:
+                    slots = json.load(f)["slots"]
+                reads = []
+                for sl in slots:
+                    got = _read(base64.b64decode(sl["img"]), SLOT_NOTE)
+                    if got:
+                        reads.append((sl["slot"], got[0]))
+                res = {"status": "done", "slots": [{"slot": i, **r} for (i, _), r in
+                                                   zip(reads, resolve(data, [c for _, c in reads]))]}
+        except Exception as e:  # Ollama down/garbled: keep the job, retry in a minute
             with jobs_lock:
                 JOBS[jid]["why"] = f"homelab model unavailable ({type(e).__name__}), retrying"
             time.sleep(60)
             continue
         with jobs_lock:
             JOBS[jid] = res
-        # keep the last 200 photos + what was read, for checking misreads (~1MB each)
-        os.replace(path, os.path.join(DONE_DIR, jid + ".jpg"))
+        # keep the last ~200 jobs + what was read, for checking misreads
+        os.replace(path, os.path.join(DONE_DIR, os.path.basename(path)))
         with open(os.path.join(DONE_DIR, jid + ".json"), "w") as f:
-            json.dump(res["cards"], f)
+            json.dump(res.get("cards") or res.get("slots"), f)
         for old in sorted(os.listdir(DONE_DIR))[:-400]:
             os.remove(os.path.join(DONE_DIR, old))
 
 
 @app.post("/api/scan")
 def scan():
-    """Queue a photo of one or many cards. Editors only."""
-    if request.headers.get("Authorization", "") != f"Bearer {EDIT_TOKEN}":
+    """Queue a photo of one or many cards (image body), or a station batch: JSON
+    {"slots": [{"slot": 0, "img": "<base64 jpeg>"}, ...]}. Editors only."""
+    if not authed():
         return jsonify(error="unauthorized"), 401
-    img = request.get_data()
-    if not img or not (request.content_type or "").startswith("image/") or len(img) > 12_000_000:
-        return jsonify(error="send one image ≤12MB as the request body"), 400
+    body = request.get_data()
     jid = f"{time.time():.6f}-{uuid.uuid4().hex[:6]}"  # sortable = FIFO
-    with open(os.path.join(SCAN_DIR, jid + ".jpg"), "wb") as f:
-        f.write(img)
+    if (request.content_type or "").startswith("application/json"):
+        slots = (request.get_json(silent=True) or {}).get("slots")
+        if not isinstance(slots, list) or not 0 < len(slots) <= 12 or len(body) > 16_000_000 or \
+                not all(isinstance(x, dict) and isinstance(x.get("slot"), int) and isinstance(x.get("img"), str) for x in slots):
+            return jsonify(error="need {slots: [{slot, img}]} with 1-12 slots"), 400
+        with open(os.path.join(SCAN_DIR, jid + ".slots.json"), "w") as f:
+            json.dump({"slots": slots}, f)
+    elif not body or not (request.content_type or "").startswith("image/") or len(body) > 12_000_000:
+        return jsonify(error="send one image ≤12MB as the request body"), 400
+    else:
+        with open(os.path.join(SCAN_DIR, jid + ".jpg"), "wb") as f:
+            f.write(body)
     with jobs_lock:
         JOBS[jid] = {"status": "queued", "why": ""}
     return jsonify(id=jid)
@@ -344,22 +469,22 @@ def scan_photo(jid):
 
 
 os.makedirs(DONE_DIR, exist_ok=True)
-for fn in os.listdir(SCAN_DIR):  # re-queue photos left over from before a restart
-    if fn.endswith(".jpg"):
-        JOBS[fn[:-4]] = {"status": "queued", "why": ""}
+for fn in os.listdir(SCAN_DIR):  # re-queue jobs left over from before a restart
+    if fn.endswith((".jpg", ".slots.json")):
+        JOBS[fn.split(".jpg")[0].split(".slots.json")[0]] = {"status": "queued", "why": ""}
 threading.Thread(target=scan_worker, daemon=True).start()
 
 
 @app.put("/api/state")
 def put_state():
-    auth = request.headers.get("Authorization", "")
-    if auth != f"Bearer {EDIT_TOKEN}":
+    if not authed():
         return jsonify(error="unauthorized"), 401
     body = request.get_json(silent=True)
     if not isinstance(body, dict) or not isinstance(body.get("owned"), dict) \
             or not isinstance(body.get("packs"), dict):
         return jsonify(error="bad body — need {owned:{}, packs:{}}"), 400
-    save({"owned": body["owned"], "packs": body["packs"]})
+    with state_lock:
+        save({**load(), "owned": body["owned"], "packs": body["packs"]})
     return jsonify(ok=True)
 
 
