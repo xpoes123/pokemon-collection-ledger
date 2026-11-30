@@ -577,7 +577,7 @@ function decide(r,claimed){
 function slotCard(x){
   const g=/^(PSA|BGS|CGC|TAG)$/.test(x.read.grader||"")?`${x.read.grader} ${x.read.grade}`.trim():"";
   const cands=x.matches.map(m=>{const c=findCard(m.set,m.n);return c&&{set:m.set,n:m.n,name:c.name,img:imgsrc(c)};}).filter(Boolean);
-  if(x.ext) cands.push({id:x.ext.id,name:x.ext.name,n:x.ext.n,set_name:x.ext.set_name,img:x.ext.img&&x.ext.img+"/low.webp",price:x.ext.price});
+  for(const e of [x.ext,...(x.exts||[])]) if(e) cands.push({id:e.id,name:e.name,n:e.n,set_name:e.set_name,img:e.img&&e.img+"/low.webp",price:e.price});
   return {read:x.read,grade:g,cands,ok:x.sure,card:cands[0]||null};}
 function priceOf(r){
   if(!r.card) return 0;

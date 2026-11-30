@@ -570,14 +570,24 @@ def apply_art(data, c, r):
 def apply_art_hits(data, c, r):
     """Top loaders come from any set, not just the master sets: compare the artwork with every
     English print of the name; the tracked-only art check is the fallback."""
-    briefs = [b for b in _briefs(c["name"]) if b.get("image")] if c.get("_img") else []
+    every = _briefs(c["name"]) if c.get("_img") else []
+    briefs = [b for b in every if b.get("image")]
+
+    def fallback():
+        out = apply_art(data, c, r)
+        # tcgdex has no images for recent promos (the UPC's Mega Charizard X, MEP 023), so art
+        # can't find them: offer them on the "?" sheet to tap
+        noimg = [b for b in every if not b.get("image")][:3]
+        if noimg and not out["sure"]:
+            out = {**out, "exts": [_ext(b, c.get("finish", "normal"), False) for b in noimg]}
+        return out
     if not 0 < len(briefs) <= 60:   # ponytail: cap the image downloads; a 150-print Pikachu stays tracked-only
-        return apply_art(data, c, r)
+        return fallback()
     by_key = {(b["id"].rsplit("-", 1)[0], b["localId"]): b for b in briefs}
     sc = art_scores(c["_img"], [(k[0], {"n": k[1], "img": b["image"]}) for k, b in by_key.items()])
     ranked = sorted(sc.items(), key=lambda kv: -kv[1])
     if not ranked or ranked[0][1] < 40 or len(ranked) > 1 and ranked[0][1] < 2 * max(ranked[1][1], 1):
-        return apply_art(data, c, r)
+        return fallback()
     (sid, n), best = ranked[0]
     b = by_key[(sid, n)]
     if any(st["id"] == sid for st in data["sets"]):
