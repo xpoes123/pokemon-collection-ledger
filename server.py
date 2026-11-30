@@ -447,6 +447,12 @@ def resolve(data, cards, prefer=None, mixed=False, contending=()):
         sure = bool(m) and tot_ok and \
             (_num(m[0]["n"]) == _num(c["number"]) or _norm(m[0]["name"]) == _norm(c["name"]) and len(twins) == 1) or \
             bool(ext) and ext["sure"]
+        if m and not sure and not ext and _num(c["number"]) and not any(_num(h["n"]) == _num(c["number"]) for h in m):
+            # none of our prints has the number read, but some untracked print does (Paldean
+            # Fates Raichu 019 vs our 151/Ascended Heroes Raichus): offer it in the "?" list
+            x = lookup(c["name"], c["number"], c.get("total", ""), c["finish"], (), c.get("full_art"))
+            if x and _num(x["n"]) == _num(c["number"]) and x["id"].rsplit("-", 1)[0] not in tracked:
+                ext = {**x, "sure": False}
         out.append({"read": c, "matches": m, "ext": ext, "sure": sure})
     return out
 
