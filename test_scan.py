@@ -85,3 +85,9 @@ m = server.match(data, "Reshiram", "100", "199", (), True)
 assert m and (m[0]["set"], m[0]["n"]) == ("x", "167"), m[:3]
 print("ok N's full art")
 
+# top loaders: commons/uncommons drop out of the candidates
+h = server.hits_only({"sets": [{"id": "x", "cards": [{"n": "022", "name": "Reshiram", "rarity": "Common"},
+                                                       {"n": "167", "name": "N's Reshiram", "rarity": "Special illustration rare"}]}]})
+assert [c["n"] for c in h["sets"][0]["cards"]] == ["167"]
+print("ok hits only")
+

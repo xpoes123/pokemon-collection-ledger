@@ -559,6 +559,14 @@ def apply_art(data, c, r):
     return r
 
 
+def hits_only(data):
+    """Top-loader pile: everything in it is a hit, so commons/uncommons aren't candidates
+    (a full-art N's Reshiram whose read lost "N's" must not land on a plain Reshiram common)."""
+    low = {"common", "uncommon"}
+    return {**data, "sets": [{**s, "cards": [c for c in s["cards"] if (c.get("rarity") or "").lower() not in low]}
+                             for s in data["sets"]]}
+
+
 def resolve_locked(data, cards, lock):
     """You told the station the pile is one set: match every card inside that set only. A card
     whose name isn't in the set gets the normal search, never sure."""
@@ -717,6 +725,8 @@ def scan_worker():
                 with open(path) as f:
                     job = json.load(f)
                 slots, slabs, mixed = job["slots"], bool(job.get("slabs")), bool(job.get("mixed"))
+                if job.get("hits"):
+                    data = hits_only(data)
                 lock = job.get("lock") or ""
                 base = (lambda rs: resolve_locked(data, rs, lock)) if lock else \
                        (lambda rs: resolve(data, rs, () if mixed else None, mixed))
@@ -773,7 +783,7 @@ def scan():
         with open(os.path.join(SCAN_DIR, jid + ".slots.json"), "w") as f:
             js = request.get_json(silent=True) or {}
             json.dump({"slots": slots, "slabs": bool(js.get("slabs")), "mixed": bool(js.get("mixed")),
-                       "lock": str(js.get("lock") or "")[:20],
+                       "hits": bool(js.get("hits")), "lock": str(js.get("lock") or "")[:20],
                        "finish": str(js.get("finish") or "")[:10]}, f)   # kept for audits (normal vs reverse batch)
     elif not body or not (request.content_type or "").startswith("image/") or len(body) > 12_000_000:
         return jsonify(error="send one image ≤12MB as the request body"), 400
