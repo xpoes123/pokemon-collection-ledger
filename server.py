@@ -389,9 +389,17 @@ def resolve(data, cards, prefer=None):
                 m, ext = [], x
         # sure = the number agrees, or the name is exact and only one print of it anywhere
         # is on the read's side (regular vs full art); the station asks about the rest
-        twins = [h for h in m if _norm(h["name"]) == _norm(m[0]["name"]) and _secret(h) == _secret(m[0])] if m else []
         tot = _num(c.get("total", ""))
-        sure = bool(m) and (not tot or set_total(m[0]["set"]) == tot) and \
+        voted = bool(m) and m[0]["set"] in prefer
+        # uniqueness is judged within the batch's voted set when the card landed there (Goldeen
+        # exists in four sets, once in Pitch Black), else across every tracked set
+        twins = [h for h in (match(data, c["name"], "", "") if m else [])
+                 if _norm(h["name"]) == _norm(m[0]["name"]) and _secret(h) == _secret(m[0])
+                 and (not voted or h["set"] in prefer)]
+        # a misread total doesn't veto a voted set, unless it names another set holding this card
+        tot_ok = bool(m) and (not tot or set_total(m[0]["set"]) == tot or
+                              voted and not any(set_total(h["set"]) == tot for h in match(data, c["name"], "", "")))
+        sure = bool(m) and tot_ok and \
             (_num(m[0]["n"]) == _num(c["number"]) or _norm(m[0]["name"]) == _norm(c["name"]) and len(twins) == 1) or \
             bool(ext) and ext["sure"]
         out.append({"read": c, "matches": m, "ext": ext, "sure": sure})
