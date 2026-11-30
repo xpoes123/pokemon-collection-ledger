@@ -481,8 +481,10 @@ def _art_ref(data_card):
         except Exception:
             return None
         os.makedirs(ART_DIR, exist_ok=True)
-        with open(fn, "wb") as f:
+        fd, tmp = tempfile.mkstemp(dir=ART_DIR)       # atomic: parallel reads never see half a file
+        with os.fdopen(fd, "wb") as f:
             f.write(raw)
+        os.replace(tmp, fn)
     return fn
 
 
@@ -505,6 +507,8 @@ def art_scores(crop, prints):
     for sid, c in prints:
         fn = _art_ref((sid, c))
         g = cv2.imread(fn, cv2.IMREAD_GRAYSCALE) if fn else None
+        if g is None and fn:  # broken download: drop it so the next card re-fetches
+            os.remove(fn)
         if g is None or qd is None:
             continue
         k, d = feats(g)
