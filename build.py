@@ -29,6 +29,9 @@ ORDER = list(SETS.keys())
 # spreadsheet column header -> variant key. Unknown headers pass through lowercased.
 COLMAP = {"normal": "normal", "reverse": "reverse", "ex": "ex",
           "poke": "poke", "ultra": "ultra", "master": "master", "cool": "cool"}
+# extra reverse patterns tracked beyond the sheet's columns (Ascended Heroes has Poké Ball and
+# Master Ball reverses like Prismatic; David tracks them as separate prints)
+SPECIAL_EXTRA = {"me02.5": ["poke", "master"]}
 # variants we can verify per-card from tcgdex; others are "special" (heuristic availability)
 STANDARD = {"normal", "reverse", "ex"}
 
@@ -116,6 +119,7 @@ def build_set(sheet, setid, owned=None, special_cols=()):
     """One set's entry for data.json: every card from tcgdex with its variants, prices and
     owned marks (seeded from the sheet, if it has a tab)."""
     owned = owned or {}
+    special_cols = list(special_cols) + [c for c in SPECIAL_EXTRA.get(setid, []) if c not in special_cols]
     setmeta = fetch(f"https://api.tcgdex.net/v2/en/sets/{setid}")
     briefs = setmeta["cards"]
     print(f"{sheet:20s} {setid:8s} {len(briefs)} cards, "
