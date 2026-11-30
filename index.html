@@ -426,7 +426,9 @@ function renderStation(){
       ${seg("layout",[["1","1"],["3x3","3×3"],["3x4","3×4"]])}
       ${seg("finish",[["normal","Normal"],["reverse","Reverse"],["poke","Poké Ball"],["master","Master Ball"]])}
       ${seg("trigger",[["tap","📸 Tap"],["auto","Auto"]])}
-      ${seg("sets",[["one","One set"],["mixed","Mixed sets"]])}
+      <select class="sift-btn" data-lock title="doing just one set? lock it: every card is matched inside it">
+        <option value="">Set: any</option>${DATA.sets.map(x=>`<option value="${x.id}" ${ST.lock===x.id?"selected":""}>Set: ${x.code||""} ${x.name}</option>`).join("")}</select>
+      ${ST.lock?"":seg("sets",[["one","One set"],["mixed","Mixed sets"]])}
       <select class="sift-btn" data-cam title="which camera (0.5× ultra-wide sees more table)"><option value="">camera…</option></select>
       <button class="sift-btn" data-view></button>
     </div>
@@ -454,6 +456,7 @@ function renderStation(){
     stBatches=[];stShown=null;ST.log=[];saveST();saveBatches();stMsg="🗑 discarded; deal a fresh batch";renderStation();};
   sec.querySelector("[data-new]").onclick=e=>{const el=e.target;if(el.textContent!=="really?"){el.textContent="really?";return;}
     stBatches.forEach(fileBatch); ST.log=[];ST.undo=null;stBatches=[];stShown=null;saveST();saveBatches();renderStation();};
+  sec.querySelector("[data-lock]").onchange=e=>{ST.lock=e.target.value;saveST();renderStation();};
   const toggleView=()=>{stShown=stShown===-1?null:-1;drawStation();};   // big live camera <-> last capture
   sec.querySelector(".st-live").onclick=toggleView; sec.querySelector("[data-view]").onclick=toggleView;
   // camera picker: phones list each lens (iPhone: "Back Ultra Wide Camera" sees the most table)
@@ -614,7 +617,7 @@ function sendBatch(full,G,todo){
     c.getContext("2d").drawImage(full,cx,cy,cw,ch,0,0,c.width,c.height);
     return {slot:i,img:c.toDataURL("image/jpeg",0.9).split(",")[1]};});
   stBatches.push(b); stShown=null; saveBatches(); drawStation();
-  fetch("api/scan",{method:"POST",headers:authHdr(),body:JSON.stringify({slots,slabs:ST.layout==="1",mixed:ST.sets==="mixed"})})
+  fetch("api/scan",{method:"POST",headers:authHdr(),body:JSON.stringify({slots,slabs:ST.layout==="1",mixed:ST.sets==="mixed",lock:ST.lock||""})})
     .then(r=>{if(r.status===401){canEdit=false;throw new Error("password rejected");}return r.json();})
     .then(j=>{if(j.error)throw new Error(j.error); b.state="reading"; b.jid=j.id; saveBatches(); watchBatch(b);})
     .catch(e=>{b.state="error";stMsg="⚠ "+e.message+(canEdit?"":" — re-enter it");
