@@ -522,10 +522,14 @@ function renderBulk(){
       h.textContent=r.setName+(r.ext?" · not tracked":"");list.appendChild(h);}
     const d=document.createElement("div"); d.className="bulk-row";
     d.innerHTML=`<span class="n">#${r.n}</span><span class="nm">${r.name}${r.alts>1?' <span title="several sets fit; picked the best guess">⚠</span>':""}</span>
-      ${r.g?`<span class="pill" style="color:var(--teal)">${r.g}</span>`:`<span class="b ${r.v} ro">${LABELS[r.v]||r.v}</span>`}
+      ${r.g?`<span class="pill" style="color:var(--teal)">${r.g}</span>`:`<button class="b ${r.v}${r.c&&r.c.variants.length>1?"":" ro"}" title="wrong finish? tap to change" data-v>${LABELS[r.v]||r.v}</button>`}
       ${PILES.filter(([k])=>r.pile[k]&&k!=="slab").map(([k,l,col])=>`<span class="pill" style="color:${col}">${l.split(" ")[0]}${r.pile[k]>1?"×"+r.pile[k]:""}</span>`).join("")}
       <span class="mono" style="min-width:52px;text-align:right">${r.p?"$"+r.p.toFixed(2):"—"}</span>
       <button class="x" title="remove one (misread)">✕</button>`;
+    // finish (normal vs reverse etc.) is the least reliable read: tap the badge to cycle it
+    const vb=d.querySelector("[data-v]");
+    if(vb&&r.c&&r.c.variants.length>1) vb.onclick=()=>{const vs=r.c.variants,nv=vs[(vs.indexOf(r.v)+1)%vs.length];
+      r.idx.forEach(i=>BULK.items[i].v=nv);saveBulk();renderBulk();};
     d.querySelector(".x").onclick=()=>{BULK.items.splice(r.idx[r.idx.length-1],1);saveBulk();renderBulk();};
     list.appendChild(d);}
   if(BULK.miss.length){const m=document.createElement("div");m.className="sift-hint";m.style.marginTop="14px";
