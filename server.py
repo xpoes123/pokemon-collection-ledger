@@ -352,7 +352,7 @@ def tv_busy():
 def _read(img, note="", slot=False):
     body = {"model": OLLAMA_SLOT_MODEL if slot else OLLAMA_MODEL, "stream": False, "think": False,
             "format": SLOT_SCHEMA if slot else SCAN_SCHEMA,
-            "keep_alive": "5m", "options": {"temperature": 0, "num_ctx": OLLAMA_NUM_CTX},
+            "keep_alive": "30m", "options": {"temperature": 0, "num_ctx": OLLAMA_NUM_CTX},
             "messages": [{"role": "user", "content": SLOT_PROMPT if slot else SCAN_PROMPT + note,
                           "images": [base64.standard_b64encode(img).decode()]}]}
     req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", json.dumps(body).encode(),
@@ -493,6 +493,21 @@ def scan_status(jid):
     if job is None:
         return jsonify(error="unknown job"), 404
     return jsonify(**job, ahead=ahead)
+
+
+@app.post("/api/warm")
+def warm():
+    """The station calls this when it opens: load the slot model in the background so the
+    first batch doesn't pay the 20-27s model load."""
+    if not authed():
+        return jsonify(error="unauthorized"), 401
+    if tv_busy():
+        return jsonify(ok=False)
+    body = {"model": OLLAMA_SLOT_MODEL, "keep_alive": "30m", "options": {"num_ctx": OLLAMA_NUM_CTX}}
+    req = urllib.request.Request(f"{OLLAMA_URL}/api/generate", json.dumps(body).encode(),
+                                 {"Content-Type": "application/json"})
+    threading.Thread(target=lambda: urllib.request.urlopen(req, timeout=120).close(), daemon=True).start()
+    return jsonify(ok=True)
 
 
 @app.get("/api/scan/<jid>/photo")
