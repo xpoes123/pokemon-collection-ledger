@@ -676,21 +676,24 @@ function slotSheet(b,i){
       <div class="bulk-actions"><button class="sift-btn on" data-copy>＋ Add copy</button><button class="sift-btn" data-skip>Skip</button></div>`:""}
     <div class="st-cands">${r.cands.map((c,j)=>`<button data-c="${j}" class="${c===r.card?"on":""}">
       ${c.img?`<img src="${c.img}" alt="">`:""}<span>${c.name} #${c.n}<br><small>${c.set?DATA.sets.find(x=>x.id===c.set).name:c.set_name}</small></span></button>`).join("")}</div>
-    <input type="search" data-q placeholder="not listed? search by name (your sets, then every set)…" style="width:100%;margin:4px 0">
+    <input type="search" data-q placeholder="not listed? name and/or number (23, charizard 23)…" style="width:100%;margin:4px 0">
     <div class="st-cands" data-found></div>
     <div class="bulk-actions"><button class="sift-btn" data-none>Not a card I track: skip it</button><button class="sift-btn" data-close>Close</button></div>`;
   box.appendChild(sh);
   // search every tracked set by name (newest sets first), for when the right card isn't listed
   const q=sh.querySelector("[data-q]"), found=sh.querySelector("[data-found]");
   q.oninput=()=>{const t=q.value.trim().toLowerCase(); found.innerHTML="";
-    if(t.length<2) return;
+    // "23", "charizard 23", "charizard": a number is the card number; a number alone searches
+    // every set under this card's read name ("23" on a misread Charizard finds MEP 023)
+    const num=(t.match(/\b(\d+)\b/)||[])[1], nm=t.replace(/\b\d+\b/,"").trim();
+    if(!num&&nm.length<2) return;
     const hits=[];for(const st of [...DATA.sets].reverse())for(const c of st.cards)
-      if(c.name.toLowerCase().includes(t)&&hits.length<12) hits.push({set:st.id,n:c.n,name:c.name,img:imgsrc(c),sname:st.name,rarity:c.rarity});
+      if((!nm||c.name.toLowerCase().includes(nm))&&(!num||parseInt(c.n,10)===+num)&&hits.length<12) hits.push({set:st.id,n:c.n,name:c.name,img:imgsrc(c),sname:st.name,rarity:c.rarity});
     found.innerHTML=hits.map((c,j)=>`<button data-h="${j}">${c.img?`<img src="${c.img}" alt="">`:""}<span>${c.name} #${c.n}<br><small>${c.sname} · ${c.rarity||""}</small></span></button>`).join("")||'<span class="sift-hint">no tracked card matches</span>';
     found.querySelectorAll("[data-h]").forEach(el=>el.onclick=()=>{const c=hits[+el.dataset.h];
       r.card={set:c.set,n:c.n,name:c.name,img:c.img}; r.ok=true; r.picked=true; done();});
     // and every set on tcgdex (promos, older sets) for singles
-    clearTimeout(q.t); q.t=setTimeout(()=>fetch("api/search?q="+encodeURIComponent(t)).then(x=>x.json()).then(xs=>{
+    clearTimeout(q.t); q.t=setTimeout(()=>fetch("api/search?q="+encodeURIComponent(nm||(r.read&&r.read.name)||"")+"&n="+(num||"")).then(x=>x.json()).then(xs=>{
       if(q.value.trim().toLowerCase()!==t||!xs.length) return;
       found.insertAdjacentHTML("beforeend",xs.map((c,j)=>`<button data-x="${j}">${c.img?`<img src="${c.img}/low.webp" alt="">`:""}<span>${c.name} #${c.n}<br><small>${c.set} · any set</small></span></button>`).join(""));
       found.querySelectorAll("[data-x]").forEach(el=>el.onclick=()=>fetch("api/card/"+encodeURIComponent(xs[+el.dataset.x].id)).then(x=>x.json()).then(e=>{
