@@ -340,6 +340,7 @@ function render(){
    does for the TV. */
 const ST=(()=>{try{return JSON.parse(localStorage.getItem("pkmn-station"))||{};}catch(e){return{};}})();
 ST.layout=ST.layout||"3x4"; ST.finish=ST.finish||"normal"; ST.mode=ST.mode||"sort"; ST.trigger=ST.trigger||"tap";
+ST.sets=ST.sets||"one";   // "one": a pile from one set (the batch votes); "mixed": IRs/SIRs from anywhere
 ST.log=ST.log||[]; ST.undo=ST.undo||null;
 const saveST=()=>{try{localStorage.setItem("pkmn-station",JSON.stringify(ST));}catch(e){}};
 const LAYOUTS={"1":[1,1],"3x3":[3,3],"3x4":[3,4]};   // cols x rows, phone held portrait
@@ -425,6 +426,7 @@ function renderStation(){
       ${seg("layout",[["1","1"],["3x3","3×3"],["3x4","3×4"]])}
       ${seg("finish",[["normal","Normal"],["reverse","Reverse"],["poke","Poké Ball"],["master","Master Ball"]])}
       ${seg("trigger",[["tap","📸 Tap"],["auto","Auto"]])}
+      ${seg("sets",[["one","One set"],["mixed","Mixed sets"]])}
       <select class="sift-btn" data-cam title="which camera (0.5× ultra-wide sees more table)"><option value="">camera…</option></select>
       <button class="sift-btn" data-view></button>
     </div>
@@ -442,8 +444,8 @@ function renderStation(){
     <div class="st-sum" data-sum></div>`;
   main.appendChild(sec);
   sec.querySelector("[data-home]").onclick=()=>setActive("home");
-  sec.querySelectorAll("[data-mode],[data-layout],[data-finish],[data-trigger]").forEach(b=>b.onclick=()=>{
-    const k=["mode","layout","finish","trigger"].find(k=>b.dataset[k]); ST[k]=b.dataset[k]; saveST();
+  sec.querySelectorAll("[data-mode],[data-layout],[data-finish],[data-trigger],[data-sets]").forEach(b=>b.onclick=()=>{
+    const k=["mode","layout","finish","trigger","sets"].find(k=>b.dataset[k]); ST[k]=b.dataset[k]; saveST();
     if(k==="layout") stSlots=[]; renderStation();});
   sec.querySelector("[data-capture]").onclick=()=>captureBatch(true);
   sec.querySelector("[data-undo]").onclick=undoFiling;
@@ -606,7 +608,7 @@ function sendBatch(full,G,todo){
     c.getContext("2d").drawImage(full,cx,cy,cw,ch,0,0,c.width,c.height);
     return {slot:i,img:c.toDataURL("image/jpeg",0.9).split(",")[1]};});
   stBatches.push(b); stShown=null; saveBatches(); drawStation();
-  fetch("api/scan",{method:"POST",headers:authHdr(),body:JSON.stringify({slots,slabs:ST.layout==="1"})})
+  fetch("api/scan",{method:"POST",headers:authHdr(),body:JSON.stringify({slots,slabs:ST.layout==="1",mixed:ST.sets==="mixed"})})
     .then(r=>{if(r.status===401){canEdit=false;throw new Error("password rejected");}return r.json();})
     .then(j=>{if(j.error)throw new Error(j.error); b.state="reading"; b.jid=j.id; saveBatches(); watchBatch(b);})
     .catch(e=>{b.state="error";stMsg="⚠ "+e.message+(canEdit?"":" — re-enter it");
