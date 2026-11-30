@@ -68,7 +68,7 @@ def worth(data, state):
     is_owned = lambda sid, c, v: owned.get(f"{sid}|{c['n']}|{v}", c["owned"].get(v, False))
     cards = {(s["id"], c["n"]): c for s in data["sets"] for c in s["cards"]}
     img = lambda u: (u if u.startswith("http") else "https://pokemon.djiang.xyz/" + u) if u else None
-    sets, gown, items, held = [], 0.0, {}, []
+    sets, gown, items, held, extra_top = [], 0.0, {}, [], []
     for s in data["sets"]:
         own = need = 0.0
         have = total = 0
@@ -93,6 +93,11 @@ def worth(data, state):
         tc = cards.get((c.get("id"), c.get("n")))
         counted = bool(tc) and any(is_owned(c["id"], tc, v) for v in tc["variants"])
         pf.append({"name": c["name"], "grade": c.get("rarity"), "price_usd": 0 if counted else c.get("price") or 0})
+        st = next((x for x in data["sets"] if x["id"] == c.get("id")), None)
+        g = c.get("graded") and any(ch.isdigit() for ch in c.get("rarity") or "")
+        extra_top.append({"name": c["name"], "set": c.get("setlabel") or (st or {}).get("name", ""), "n": c.get("n", ""),
+                          "rarity": "" if g else c.get("rarity", ""), "grade": c["rarity"] if g else "raw",
+                          "price_usd": pf[-1]["price_usd"], "img": img(c.get("img")) and (img(c["img"]) + ("" if c["img"].startswith("img/") else "/low.webp"))})
         items[f"pf|{c.get('id')}|{c.get('n')}|{c['name']}|{c.get('rarity')}"] = pf[-1]["price_usd"]
     xp = data.get("extra_prices", {})
     for e in state["extras"]:
@@ -101,10 +106,14 @@ def worth(data, state):
         if e.get("grade") and tc and is_owned(e["set"], tc, e.get("v")):
             price = max(price - (tc["prices"].get(e.get("v")) or 0), 0)
         pf.append({"name": e["name"], "grade": e.get("grade") or "raw", "price_usd": round(price, 2)})
+        u = e.get("img") or ""
+        extra_top.append({"name": e["name"], "set": e.get("set_name", ""), "n": e.get("n", ""), "rarity": "",
+                          "grade": e.get("grade") or "raw", "price_usd": pf[-1]["price_usd"],
+                          "img": (u if u.endswith(".webp") else u + "/low.webp") if u.startswith("http") else None})
         items["x|" + e.get("id", "")] = pf[-1]["price_usd"]
     pf_total = sum(c["price_usd"] for c in pf)
     graded = sum(c["price_usd"] for c in pf if (c.get("grade") or "").split(" ")[0] in ("PSA", "CGC", "BGS", "TAG"))
-    top = sorted(held + [{**c, "set": "", "img": None} for c in pf if c["price_usd"]], key=lambda c: -c["price_usd"])[:25]
+    top = sorted(held + [c for c in extra_top if c["price_usd"]], key=lambda c: -c["price_usd"])[:25]
     return {"as_of": data.get("prices_as_of"), "total_usd": round(gown + pf_total, 2),
             "sets": sets, "portfolio": pf, "portfolio_total_usd": round(pf_total, 2),
             # additive fields for finance's detail view
