@@ -342,7 +342,7 @@ function render(){
    does for the TV. */
 const ST=(()=>{try{return JSON.parse(localStorage.getItem("pkmn-station"))||{};}catch(e){return{};}})();
 ST.layout=ST.layout||"3x4"; ST.finish=ST.finish||"normal"; ST.mode=ST.mode||"sort"; ST.trigger=ST.trigger||"tap";
-ST.sets=ST.sets||"one";   // "one": a pile from one set (the batch votes); "mixed": IRs/SIRs from anywhere
+ST.sets=ST.sets||"one";   // "one": a pile from one set (the batch votes); "mixed": IRs/SIRs from anywhere; "hits": top loaders, mixed + no commons/uncommons
 ST.log=ST.log||[]; ST.undo=ST.undo||null;
 const saveST=()=>{try{localStorage.setItem("pkmn-station",JSON.stringify(ST));}catch(e){}};
 const LAYOUTS={"1":[1,1],"3x3":[3,3],"3x4":[3,4]};   // cols x rows, phone held portrait
@@ -430,7 +430,7 @@ function renderStation(){
       ${seg("trigger",[["tap","📸 Tap"],["auto","Auto"]])}
       <select class="sift-btn" data-lock title="doing just one set? lock it: every card is matched inside it">
         <option value="">Set: any</option>${DATA.sets.map(x=>`<option value="${x.id}" ${ST.lock===x.id?"selected":""}>Set: ${x.code||""} ${x.name}</option>`).join("")}</select>
-      ${ST.lock?"":seg("sets",[["one","One set"],["mixed","Mixed sets"]])}
+      ${ST.lock?"":seg("sets",[["one","One set"],["mixed","Mixed sets"],["hits","Top loaders"]])}
       <select class="sift-btn" data-cam title="which camera (0.5× ultra-wide sees more table)"><option value="">camera…</option></select>
       <button class="sift-btn" data-view></button>
     </div>
@@ -619,7 +619,7 @@ function sendBatch(full,G,todo){
     c.getContext("2d").drawImage(full,cx,cy,cw,ch,0,0,c.width,c.height);
     return {slot:i,img:c.toDataURL("image/jpeg",0.9).split(",")[1]};});
   stBatches.push(b); stShown=null; saveBatches(); drawStation();
-  fetch("api/scan",{method:"POST",headers:authHdr(),body:JSON.stringify({slots,slabs:ST.layout==="1",mixed:ST.sets==="mixed",lock:ST.lock||"",finish:ST.finish})})
+  fetch("api/scan",{method:"POST",headers:authHdr(),body:JSON.stringify({slots,slabs:ST.layout==="1",mixed:ST.sets!=="one",hits:ST.sets==="hits",lock:ST.lock||"",finish:ST.finish})})
     .then(r=>{if(r.status===401){canEdit=false;throw new Error("password rejected");}return r.json();})
     .then(j=>{if(j.error)throw new Error(j.error); b.state="reading"; b.jid=j.id; saveBatches(); watchBatch(b);})
     .catch(e=>{b.state="error";stMsg="⚠ "+e.message+(canEdit?"":" — re-enter it");
