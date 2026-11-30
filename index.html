@@ -556,7 +556,7 @@ function setColor(id){let h=0;for(const ch of id)h=(h*31+ch.charCodeAt(0))%360;r
 // not-yet-filed batch) from both being KEEP
 function cardKey(r){return r.card.set?oid(r.card.set,r.card.n,r.v):r.card.id+"|"+r.v+"|"+r.grade;}
 function decide(r,claimed){
-  if(!r.card) return "unknown";
+  if(!r.card||(r.card.set&&!r.v)) return "unknown";      // no such finish of this card in our data
   const tracked=r.card.set, key=cardKey(r);
   const have=tracked&&isOwned(r.card.set,findCard(r.card.set,r.card.n),r.v);
   const inExtras=EXTRAS.some(e=>(e.card===(r.card.id||r.card.set+"-"+r.card.n))&&e.v===r.v&&(e.grade||"")===r.grade);
@@ -890,7 +890,8 @@ function finishToVariant(c,f){
   if(c.variants.includes("ex")) return "ex";
   if(c.variants.includes(f)) return f;
   if(f!=="normal"&&c.variants.includes("reverse")) return "reverse";
-  return c.variants[0];}
+  // a Reverse batch must never quietly become the normal print (that said "you have it")
+  return f==="normal"?c.variants[0]:null;}
 function addScan(r,jid){
   const photo={id:jid,marks:[]}; BULK.photos.unshift(photo);
   for(const x of r.cards||[]){
