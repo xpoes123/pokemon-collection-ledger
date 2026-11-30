@@ -890,6 +890,8 @@ function finishToVariant(c,f){
   if(c.variants.includes("ex")) return "ex";
   if(c.variants.includes(f)) return f;
   if(f!=="normal"&&c.variants.includes("reverse")) return "reverse";
+  // IR/SIR/ultra/secret rares have no reverse print: a Reverse toggle left on doesn't apply to them
+  if(/illustration|ultra|secret|hyper|special|shiny|ace spec|mega/i.test(c.rarity||"")) return c.variants[0];
   // a Reverse batch must never quietly become the normal print (that said "you have it")
   return f==="normal"?c.variants[0]:null;}
 function addScan(r,jid){
