@@ -1,3 +1,5 @@
 openpyxl
 flask
 pillow
+opencv-python-headless
+numpy

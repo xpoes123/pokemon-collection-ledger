@@ -457,6 +457,95 @@ def resolve(data, cards, prefer=None, mixed=False, contending=()):
     return out
 
 
+# ---- artwork: different printings of a Pokémon almost always have different art, and art
+# survives the blur/glare that makes the tiny set code and number unreadable. ORB features of
+# the scanned crop vs each candidate print's official image (cached), RANSAC inliers = score.
+# On David's verified crops the decisive picks (best >= 2x runner-up) were right, catching
+# Floragato DLR-vs-JTG, Tropius 30th-vs-PBL, Charcadet PBL-vs-PFL; reprints that reuse art
+# (Ralts MEG/ASC, Dreepy x3) tie and are left to the other signals.
+ART_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "artcache")
+
+
+def _art_ref(data_card):
+    sid, c = data_card
+    fn = os.path.join(ART_DIR, f"{sid}_{c['n']}.png")
+    if not os.path.exists(fn):
+        img = c.get("img") or ""
+        url = img if img.startswith("http") else \
+            "https://assets.tcgdex.net/en/" + img.split("en_")[1].rsplit(".", 1)[0].replace("_", "/") if "en_" in img else ""
+        if not url:
+            return None
+        try:
+            with urllib.request.urlopen(url + "/high.png", timeout=20) as r:
+                raw = r.read()
+        except Exception:
+            return None
+        os.makedirs(ART_DIR, exist_ok=True)
+        with open(fn, "wb") as f:
+            f.write(raw)
+    return fn
+
+
+def art_scores(crop, prints):
+    """{(set, n): inliers} for each candidate print, or {} if OpenCV isn't available."""
+    try:
+        import cv2, numpy as np
+    except ImportError:
+        return {}
+    orb, bf = cv2.ORB_create(1500), cv2.BFMatcher(cv2.NORM_HAMMING)
+
+    def feats(g):
+        g = cv2.resize(g, (int(g.shape[1] * 700 / g.shape[0]), 700))
+        return orb.detectAndCompute(g, None)
+    q = cv2.imdecode(np.frombuffer(crop, np.uint8), cv2.IMREAD_GRAYSCALE)
+    if q is None:
+        return {}
+    qk, qd = feats(q)
+    out = {}
+    for sid, c in prints:
+        fn = _art_ref((sid, c))
+        g = cv2.imread(fn, cv2.IMREAD_GRAYSCALE) if fn else None
+        if g is None or qd is None:
+            continue
+        k, d = feats(g)
+        if d is None:
+            continue
+        good = [m for m, n in (p for p in bf.knnMatch(qd, d, k=2) if len(p) == 2) if m.distance < 0.75 * n.distance]
+        score = len(good)
+        if len(good) >= 8:
+            src = np.float32([qk[m.queryIdx].pt for m in good])
+            dst = np.float32([k[m.trainIdx].pt for m in good])
+            _, mask = cv2.findHomography(src, dst, cv2.RANSAC, 6.0)
+            score = int(mask.sum()) if mask is not None else 0
+        out[(sid, c["n"])] = score
+    return out
+
+
+def apply_art(data, c, r):
+    """Re-rank/confirm a resolved card by artwork when its name has several tracked prints."""
+    if not c.get("_img") or not r["matches"]:
+        return r
+    cards = {(s["id"], x["n"]): x for s in data["sets"] for x in s["cards"]}
+    prints = [(h["set"], cards[(h["set"], h["n"])]) for h in _cands(data, c["name"])
+              if h["_s"] >= 0.85 and (h["set"], h["n"]) in cards]
+    if len(prints) < 2:
+        return r
+    sc = art_scores(c["_img"], prints)
+    ranked = sorted(sc.items(), key=lambda kv: -kv[1])
+    if not ranked or ranked[0][1] < 40:
+        return r                                            # blurry/blank: art says nothing
+    (bs, bn), best = ranked[0]
+    second = ranked[1][1] if len(ranked) > 1 else 0
+    top = lambda key: {"set": key[0], "n": key[1], "name": cards[key]["name"]}
+    if best >= 2 * max(second, 1):                          # decisive: this artwork
+        rest = [h for h in r["matches"] if (h["set"], h["n"]) != (bs, bn)]
+        return {**r, "matches": [top((bs, bn))] + rest[:2], "ext": None, "sure": True, "art": best}
+    tied = [k for k, v in ranked if v >= 0.85 * best]       # reprints sharing art: narrow, don't decide
+    if (r["matches"][0]["set"], r["matches"][0]["n"]) not in tied:
+        return {**r, "matches": [top(k) for k in tied[:3]], "sure": False, "art": best}
+    return r
+
+
 def resolve_locked(data, cards, lock):
     """You told the station the pile is one set: match every card inside that set only. A card
     whose name isn't in the set gets the normal search, never sure."""
@@ -616,12 +705,17 @@ def scan_worker():
                     job = json.load(f)
                 slots, slabs, mixed = job["slots"], bool(job.get("slabs")), bool(job.get("mixed"))
                 lock = job.get("lock") or ""
-                res_of = (lambda rs: resolve_locked(data, rs, lock)) if lock else \
-                         (lambda rs: resolve(data, rs, () if mixed else None, mixed))
+                base = (lambda rs: resolve_locked(data, rs, lock)) if lock else \
+                       (lambda rs: resolve(data, rs, () if mixed else None, mixed))
+                strip = lambda r: {**r, "read": {k: v for k, v in r["read"].items() if k != "_img"}}
+                res_of = lambda rs: [strip(apply_art(data, c, r)) for c, r in zip(rs, base(rs))]
                 reads, empty = [], []
 
                 def one(sl):
-                    got = _read(base64.b64decode(sl["img"]), slot=True, slabs=slabs)
+                    raw = base64.b64decode(sl["img"])
+                    got = _read(raw, slot=True, slabs=slabs)
+                    if got:
+                        got[0]["_img"] = raw                 # for the artwork check; not saved
                     with jobs_lock:
                         (reads if got else empty).append((sl["slot"], got[0] if got else None))
                         mine, gone = list(reads), [i for i, _ in empty]
