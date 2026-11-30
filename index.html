@@ -1,6 +1,11 @@
 <meta charset="utf-8">
 <title>Pokémon Collection Ledger</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Share -> Add to Home Screen opens the page you're on (e.g. #station) full-screen -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Card Station">
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%2215%22%20fill%3D%22%23fff%22/%3E%3Cpath%20d%3D%22M1%2016a15%2015%200%200%201%2030%200Z%22%20fill%3D%22%23e8503a%22/%3E%3Crect%20x%3D%221%22%20y%3D%2214%22%20width%3D%2230%22%20height%3D%224%22%20fill%3D%22%23111%22/%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%225.5%22%20fill%3D%22%23fff%22%20stroke%3D%22%23111%22%20stroke-width%3D%223%22/%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%2215%22%20fill%3D%22none%22%20stroke%3D%22%23111%22%20stroke-width%3D%222%22/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -343,6 +348,7 @@ function renderStation(){
     main.appendChild(sec); return;}
   const seg=(key,opts)=>`<div class="seg">${opts.map(([v,l])=>`<button data-${key}="${v}" class="${ST[key]===v?"on":""}">${l}</button>`).join("")}</div>`;
   sec.innerHTML=`<div class="st-bar">
+      <button class="sift-btn" data-home>← Home</button>
       ${seg("mode",[["sort","Sort pile"],["collection","Add to collection"]])}
       ${seg("layout",[["1","1"],["3x3","3×3"],["3x4","3×4"]])}
       ${seg("finish",[["normal","Normal"],["reverse","Reverse"],["poke","Poké Ball"],["master","Master Ball"]])}
@@ -357,6 +363,7 @@ function renderStation(){
   sec.querySelectorAll("[data-mode],[data-layout],[data-finish]").forEach(b=>b.onclick=()=>{
     const k=b.dataset.mode?"mode":b.dataset.layout?"layout":"finish"; ST[k]=b.dataset[k]; saveST();
     if(k!=="finish"){stSlots=[];} renderStation();});
+  sec.querySelector("[data-home]").onclick=()=>setActive("home");
   sec.querySelector("[data-snap]").onclick=()=>snapStation(true);
   sec.querySelector("[data-undo]").onclick=undoFiling;
   sec.querySelector("[data-new]").onclick=b=>{const el=b.target;if(el.textContent!=="really?"){el.textContent="really?";return;}
@@ -944,6 +951,7 @@ Promise.all([
   active=ids.includes(fromHash)?fromHash:"home";
   const tabs=[`<a data-id="home" class="special">🏠 Home</a>`,
     `<a data-id="portfolio" class="special">★ Portfolio</a>`,
+    `<a data-id="station" class="special">🎥 Station</a>`,
     ...d.sets.map(s=>`<a data-id="${s.id}">${s.name}</a>`)];
   document.getElementById("jump").innerHTML=tabs.join("");
   document.querySelectorAll("#jump a").forEach(a=>a.onclick=()=>setActive(a.dataset.id));
