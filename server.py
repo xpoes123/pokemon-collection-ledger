@@ -11,10 +11,11 @@ it in the browser gets write access. Not adversarial; just keeps viewers read-on
 State is a single JSON file (STATE_FILE). Single user, low traffic — Flask's
 built-in server behind Caddy is plenty. Guardian restarts it if it dies.
 """
-import json, os, tempfile
+import base64, json, os, tempfile
 from flask import Flask, request, jsonify
 
 STATE_FILE = os.environ.get("STATE_FILE", os.path.join(os.path.dirname(__file__), "state.json"))
+DATA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data.json")
 EDIT_TOKEN = os.environ["EDIT_TOKEN"]          # required — no default, fail loud
 DEFAULT = {"owned": {}, "packs": {}}
 
@@ -41,6 +42,72 @@ def save(state):
 @app.get("/api/state")
 def get_state():
     return jsonify(load())
+
+
+@app.get("/api/value")
+def get_value():
+    """Collection worth, same math as the page's "Collection worth" (owned set cards +
+    chase portfolio). finance reads total_usd daily."""
+    with open(DATA_FILE) as f:
+        data = json.load(f)
+    overrides = load()["owned"]
+    sets, gown = [], 0.0
+    for s in data["sets"]:
+        own = need = 0.0
+        for c in s["cards"]:
+            for v in c["variants"]:
+                p = c["prices"].get(v) or 0
+                if overrides.get(f"{s['id']}|{c['n']}|{v}", c["owned"].get(v, False)):
+                    own += p
+                else:
+                    need += p
+        sets.append({"name": s["name"], "owned_value": round(own, 2), "cost_to_finish": round(need, 2)})
+        gown += own
+    pf = [{"name": c["name"], "grade": c.get("rarity"), "price_usd": c.get("price") or 0}
+          for c in data.get("portfolio", [])]
+    pf_total = sum(c["price_usd"] for c in pf)
+    return jsonify(as_of=data.get("prices_as_of"), total_usd=round(gown + pf_total, 2),
+                   sets=sets, portfolio=pf, portfolio_total_usd=round(pf_total, 2))
+
+
+SCAN_SCHEMA = {"type": "object", "additionalProperties": False,
+               "required": ["name", "number"],
+               "properties": {"name": {"type": "string"}, "number": {"type": "string"}}}
+
+
+@app.post("/api/scan")
+def scan():
+    """Photo of a card -> Claude reads name + collector number -> matching cards in
+    data.json. Editors only (each call costs API money)."""
+    if request.headers.get("Authorization", "") != f"Bearer {EDIT_TOKEN}":
+        return jsonify(error="unauthorized"), 401
+    img = request.get_data()
+    mtype = request.content_type or "image/jpeg"
+    if not img or not mtype.startswith("image/") or len(img) > 5_000_000:
+        return jsonify(error="send one image ≤5MB as the request body"), 400
+    import anthropic  # lazy: the rest of the app doesn't need it
+    resp = anthropic.Anthropic().beta.messages.create(
+        model="claude-opus-5-5", max_tokens=2000,
+        output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCAN_SCHEMA}},
+        betas=["server-side-fallback-2026-07-01"], fallbacks="default",
+        messages=[{"role": "user", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": mtype,
+                                         "data": base64.standard_b64encode(img).decode()}},
+            {"type": "text", "text": "This is a Pokémon TCG card. Give its name exactly as "
+             "printed (e.g. \"Charizard ex\") and the collector number before the slash at the "
+             "bottom (e.g. \"199\" from \"199/165\"). Empty strings if unreadable."}]}])
+    if resp.stop_reason != "end_turn":
+        return jsonify(error=f"couldn't read card ({resp.stop_reason})"), 502
+    got = json.loads(next(b.text for b in resp.content if b.type == "text"))
+    with open(DATA_FILE) as f:
+        data = json.load(f)
+    num = got["number"].lstrip("0")
+    hits = [{"set": s["id"], "n": c["n"], "name": c["name"], "prices": c["prices"]}
+            for s in data["sets"] for c in s["cards"]
+            if num and c["n"].lstrip("0") == num]
+    # ponytail: number-first, name breaks ties across sets; reading the set symbol if this proves ambiguous
+    named = [h for h in hits if h["name"].lower() == got["name"].lower()]
+    return jsonify(read=got, matches=named or hits)
 
 
 @app.put("/api/state")

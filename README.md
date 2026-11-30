@@ -108,3 +108,14 @@ prints each match so you can eyeball it.
 
 Card data, art, and pricing from [TCGdex](https://tcgdex.dev). Not affiliated
 with Nintendo / The Pokémon Company.
+
+## Server extras (VPS)
+
+- `refresh.py` + `pokemon-refresh.timer`: re-pulls tcgdex prices into `data.json` daily
+  (09:00 UTC). Hand-priced graded slabs in the portfolio are left alone.
+- `GET /api/value`: public JSON, `total_usd` = the page's "Collection worth" (owned set
+  cards + chase portfolio), plus per-set and portfolio breakdowns. The finance hub
+  snapshots this daily.
+- `POST /api/scan`: card photo as the body (editors only) → Claude reads the name and
+  collector number → matching cards. Shows up as 📷 Scan in Sift mode. Needs
+  `ANTHROPIC_API_KEY` in `.env`.
