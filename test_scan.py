@@ -71,3 +71,9 @@ assert server.match(data, "Lumineon V", "GG39", "GG70")[0]["n"] == "GG39"       
 r0 = {"read": {"name": "x"}, "matches": [{"set": "a", "n": "1", "name": "x"}], "ext": None, "sure": False}
 assert server.apply_art(data, {"name": "x"}, r0) is r0
 print("ok")
+
+# tcgdex needs the exact spelling; a squashed tag-team name still finds its print
+r = server.lookup("Blastoise&Piplup GX", "38", "236", "normal")
+assert r and r["id"] == "sm12-38" and r["sure"], r
+print("ok tag-team lookup")
+
