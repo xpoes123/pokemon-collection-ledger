@@ -77,3 +77,11 @@ r = server.lookup("Blastoise&Piplup GX", "38", "236", "normal")
 assert r and r["id"] == "sm12-38" and r["sure"], r
 print("ok tag-team lookup")
 
+# owner prefix missed on a full art: N's Reshiram SIR, not a plain Reshiram common
+server.set_total = lambda sid: {"x": "159", "y": "217"}.get(sid)
+data = {"sets": [{"id": "x", "cards": [{"n": "116", "name": "N's Reshiram"}, {"n": "167", "name": "N's Reshiram"}]},
+                 {"id": "y", "cards": [{"n": "022", "name": "Reshiram"}, {"n": "154", "name": "N's Reshiram"}]}]}
+m = server.match(data, "Reshiram", "100", "199", (), True)
+assert m and (m[0]["set"], m[0]["n"]) == ("x", "167"), m[:3]
+print("ok N's full art")
+
