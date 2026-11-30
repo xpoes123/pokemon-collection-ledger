@@ -67,4 +67,7 @@ if c:
     assert _j.load(open(server.STATE_FILE))["owned"] == {"x|1|normal": True, "y|2|normal": False}
 data["sets"].append({"id": "gg", "cards": [{"n": "GG39", "name": "Lumineon V"}]})
 assert server.match(data, "Lumineon V", "GG39", "GG70")[0]["n"] == "GG39"                    # prefixed numbers
+# no OpenCV / no image: art leaves the result alone
+r0 = {"read": {"name": "x"}, "matches": [{"set": "a", "n": "1", "name": "x"}], "ext": None, "sure": False}
+assert server.apply_art(data, {"name": "x"}, r0) is r0
 print("ok")
