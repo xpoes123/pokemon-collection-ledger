@@ -337,8 +337,10 @@ const ST_LABEL={binder:["📕 KEEP","#ff5a4e"],single:["💎 SINGLE","#f2c14e"],
   bulk:["📦 STEPH","#9aa0a6"],add:["＋ ADD","#5ad17a"],dup:["DUP?","#f29a4e"],unknown:["? tap","#f29a4e"]};
 let stVideo=null, stStream=null, stTimer=null, stClaim=null, stWake=null, stSlots=[], stMsg="", stPrev=null, stStable=0;
 let stOccKey="", stOccSince=0;
-// ponytail: batches live in memory for this visit; a reload drops unfiled ones (the log survives)
-let stBatches=[], stShown=null;   // stShown = index on the big view, null = newest
+// batches survive a reload (a reload used to drop every unfiled batch): saved per phone,
+// newest 8 with their snapshot; ones still reading resume polling their job
+let stBatches=(()=>{try{return JSON.parse(localStorage.getItem("pkmn-batches"))||[];}catch(e){return[];}})(), stShown=null;
+const saveBatches=()=>{try{localStorage.setItem("pkmn-batches",JSON.stringify(stBatches.slice(-8)));}catch(e){}};
 const stSmallW=160;
 
 function slotRects(vw,vh){
@@ -406,7 +408,7 @@ function renderStation(){
   sec.querySelector("[data-capture]").onclick=()=>captureBatch(true);
   sec.querySelector("[data-undo]").onclick=undoFiling;
   sec.querySelector("[data-new]").onclick=e=>{const el=e.target;if(el.textContent!=="really?"){el.textContent="really?";return;}
-    stBatches.forEach(fileBatch); ST.log=[];ST.undo=null;stBatches=[];stShown=null;saveST();renderStation();};
+    stBatches.forEach(fileBatch); ST.log=[];ST.undo=null;stBatches=[];stShown=null;saveST();saveBatches();renderStation();};
   sec.querySelector(".st-live").onclick=()=>{stShown=stShown===-1?null:-1;drawStation();};   // tap the inset: big live view
   stVideo=sec.querySelector("video");
   if(!stStream) fetch("api/warm",{method:"POST",headers:authHdr()}).catch(()=>{});  // load the model while you deal
@@ -531,20 +533,23 @@ function captureBatch(manual){
     c.getContext("2d").drawImage(full,cx,cy,cw,ch,0,0,c.width,c.height);
     sl.sig=sl.cur;
     return {slot:i,img:c.toDataURL("image/jpeg",0.88).split(",")[1]};});
-  stBatches.push(b); stShown=null; drawStation();
+  stBatches.push(b); stShown=null; saveBatches(); drawStation();
+  fetch("api/scan",{method:"POST",headers:authHdr(),body:JSON.stringify({slots,slabs:ST.layout==="1"})})
+    .then(r=>{if(r.status===401){canEdit=false;throw new Error("password rejected");}return r.json();})
+    .then(j=>{if(j.error)throw new Error(j.error); b.state="reading"; b.jid=j.id; saveBatches(); watchBatch(b);})
+    .catch(e=>{b.state="error";stMsg="⚠ "+e.message+(canEdit?"":" — re-enter it");
+      todo.forEach(([sl])=>{sl.sig=null;}); if(!canEdit) renderStation(); else drawStation();});
+}
+function watchBatch(b){
   const apply=j=>{for(const x of j.slots||[]){const r=b.res[x.slot];
       if(!(r&&r.picked)){b.res[x.slot]=slotCard(x);b.res[x.slot].finish=b.finish;}}
     for(const i of j.empty||[]) b.res[i]={empty:true};
-    settleAll(); drawStation();};
-  fetch("api/scan",{method:"POST",headers:authHdr(),body:JSON.stringify({slots,slabs:ST.layout==="1"})})
-    .then(r=>{if(r.status===401){canEdit=false;throw new Error("password rejected");}return r.json();})
-    .then(j=>{if(j.error)throw new Error(j.error); b.state="reading";
-      return pollScan(j.id,w=>{b.why=w.status==="running"?"":waitText(w);apply(w);});})
+    settleAll(); saveBatches(); drawStation();};
+  pollScan(b.jid,w=>{b.why=w.status==="running"?"":waitText(w);apply(w);})
     .then(j=>{b.state="done";b.why="";apply(j);
       for(const i of b.todo){const r=b.res[i]; if(r&&r.pile){ST.log.push({pile:r.pile,price:r.price,name:r.card&&r.card.name});r.logi=ST.log.length-1;}}
-      saveST(); if(b.fileOnDone) fileBatch(b); drawStation();})
-    .catch(e=>{b.state="error";stMsg="⚠ "+e.message+(canEdit?"":" — re-enter it");
-      todo.forEach(([sl])=>{sl.sig=null;}); if(!canEdit) renderStation(); else drawStation();});
+      saveST(); if(b.fileOnDone) fileBatch(b); saveBatches(); drawStation();})
+    .catch(e=>{b.state="error";b.why="";stMsg="⚠ "+e.message;saveBatches();drawStation();});
 }
 
 // apply a batch: KEEP/ADD mark owned or join the portfolio. Unsure KEEP/ADD and unanswered
@@ -563,6 +568,7 @@ function fileBatch(b){
       jobs.push(addExtra({name:r.card.name,set_name:sname||"",n:String(r.card.n||""),card:tracked?r.card.set+"-"+r.card.n:r.card.id,
         set:tracked||"",v:r.v,grade:r.grade,price:r.price||0,img:r.card.img||""}).then(x=>rec.extras.push(x.id)));}}
   if(rec.owned.length) scheduleSave();
+  saveBatches();
   Promise.all(jobs).catch(e=>{stMsg="⚠ "+e.message;}).then(()=>{if(rec.owned.length||rec.extras.length){ST.undo=rec;saveST();
     const u=document.querySelector("[data-undo]");if(u)u.disabled=false;} drawStation();});
 }
@@ -582,7 +588,7 @@ function slotSheet(b,i){
       ${c.img?`<img src="${c.img}" alt="">`:""}<span>${c.name} #${c.n}<br><small>${c.set?DATA.sets.find(x=>x.id===c.set).name:c.set_name}</small></span></button>`).join("")}</div>
     <div class="bulk-actions"><button class="sift-btn" data-none>Not any of these: skip it</button><button class="sift-btn" data-close>Close</button></div>`;
   box.appendChild(sh);
-  const done=()=>{sh.remove();settleAll();if(r.logi!=null)ST.log[r.logi]={pile:r.pile,price:r.price,name:r.card&&r.card.name};saveST();drawStation();};
+  const done=()=>{sh.remove();settleAll();saveBatches();if(r.logi!=null)ST.log[r.logi]={pile:r.pile,price:r.price,name:r.card&&r.card.name};saveST();drawStation();};
   sh.querySelectorAll("[data-c]").forEach(el=>el.onclick=()=>{r.card=r.cands[+el.dataset.c];r.ok=true;r.picked=true;done();});
   const cp=sh.querySelector("[data-copy]"); if(cp) cp.onclick=()=>{r.copy=true;r.ok=true;done();};
   const sk=sh.querySelector("[data-skip]"); if(sk) sk.onclick=()=>{r.copy=false;done();};
@@ -1035,6 +1041,7 @@ Promise.all([
   if(j&&!BULK.pending.includes(j)&&!BULK.photos.some(p=>p.id===j)){BULK.pending.push(j);saveBulk();}
   history.replaceState(null,"",location.pathname+location.hash);
   BULK.pending.forEach(watchJob);
+  stBatches.forEach(b=>{if(b.state==="reading"&&b.jid) watchBatch(b); else if(b.state==="sending") b.state="error";});
   render();
 });
 </script>
