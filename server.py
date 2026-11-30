@@ -6,6 +6,8 @@ GET  /api/state            -> {"owned": {...}, "packs": {...}, "extras": [...]} 
 PUT  /api/state            -> write owned+packs; requires  Authorization: Bearer <EDIT_TOKEN>
 POST/PATCH/DELETE /api/extras[/<id>] -> portfolio cards outside the master sets (slabs,
                               untracked singles, extra copies); editors only
+GET /api/gpu-claim         -> {claimed: bool}: the station holds the homelab GPU; other
+                              projects' LLM queues should wait (like for the TV)
 
 EDIT_TOKEN is the shared edit password (e.g. "pokemon") — any computer that types
 it in the browser gets write access. Not adversarial; just keeps viewers read-only.
@@ -493,6 +495,35 @@ def scan_status(jid):
     if job is None:
         return jsonify(error="unknown job"), 404
     return jsonify(**job, ahead=ahead)
+
+
+# While the station is open it claims the homelab GPU, like the TV does: other projects'
+# LLM queues (finance) check GET /api/gpu-claim and wait. The station renews every 30s;
+# a claim lapses 90s after the last renewal, so a closed phone never holds the GPU.
+GPU_CLAIM = {"until": 0.0}
+CLAIM_TTL = 90
+
+
+@app.get("/api/gpu-claim")
+def gpu_claim():
+    left = GPU_CLAIM["until"] - time.time()
+    return jsonify(claimed=left > 0, by="pokemon-station" if left > 0 else None, expires_in=max(round(left), 0))
+
+
+@app.post("/api/gpu-claim")
+def claim_gpu():
+    if not authed():
+        return jsonify(error="unauthorized"), 401
+    GPU_CLAIM["until"] = time.time() + CLAIM_TTL
+    return gpu_claim()
+
+
+@app.delete("/api/gpu-claim")
+def release_gpu():
+    if not authed():
+        return jsonify(error="unauthorized"), 401
+    GPU_CLAIM["until"] = 0.0
+    return gpu_claim()
 
 
 @app.post("/api/warm")
