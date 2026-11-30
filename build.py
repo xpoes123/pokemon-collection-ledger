@@ -162,7 +162,13 @@ def build_set(sheet, setid, owned=None, special_cols=()):
             if not is_ex and has_rev:
                 avail.append(sc)
 
-        seed = owned.get(n, {}) if n is not None else {}
+        seed = dict(owned.get(n, {})) if n is not None else {}
+        # the sheet ticks "normal" and "ex" for the same print (one card, not two): fold the
+        # stray one into the print this card has, or it's counted twice
+        for a, b in (("normal", "ex"), ("ex", "normal")):
+            if a in seed and a not in avail and b in avail:
+                v = seed.pop(a)
+                seed[b] = seed.get(b) or v
         # keep a seed even if we didn't mark that variant available (sheet wins)
         for k in seed:
             if k not in avail:
