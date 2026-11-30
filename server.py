@@ -188,6 +188,7 @@ TILE_NOTE = " This is a crop of a bigger photo: skip any card cut off by the ima
 # Station slots: one card per crop, and finish comes from the batch toggle, so a slimmer
 # answer (no finish/box) — half the output tokens. Measured on a real 12-card batch:
 # 25s -> 8.7s with this + 3 reads in flight, same names, more numbers right than smaller crops.
+# (Benchmarks with the model already loaded; see OLLAMA_SLOT_MODEL for the reload trap.)
 SLOT_SCHEMA = {"type": "object", "additionalProperties": False,
                "required": ["name", "number", "total", "full_art", "grader", "grade"],
                "properties": {k: {"type": "boolean" if k == "full_art" else "string"}
@@ -323,7 +324,12 @@ def resolve(data, cards):
 # they're a queue: POST stores the photo and returns a job id, one worker thread
 # drains jobs whenever the TV isn't on a GPU app, and the page polls the job.
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://100.67.232.59:11434")
-OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3.5:9b")  # 40/40 singles, 35/36 in 3x3 spreads (bench 2026-11-29)
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3.5:9b")  # whole photos: 20/20 on a real 20-card spread
+# Station slots use finance's model at finance's context size: the 11GB GPU can't hold both
+# models, and any other model or num_ctx forces a 20-27s reload (was ~40 swaps in 3h).
+# On 12 real slot crops gemma4 read every name, 1.0s/card vs qwen's 1.5s.
+OLLAMA_SLOT_MODEL = os.environ.get("OLLAMA_SLOT_MODEL", "gemma4:12b")
+OLLAMA_NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX", "16384"))  # = finance's; homelab default
 TV_ROUTER_URL = os.environ.get("TV_ROUTER_URL", "http://100.67.232.59:7790")
 TV_GPU_APPS = {"wall", "youtube", "ambient", "news"}  # same list as finance/app/local_llm.py
 SCAN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scans")
@@ -344,9 +350,9 @@ def tv_busy():
 
 
 def _read(img, note="", slot=False):
-    body = {"model": OLLAMA_MODEL, "stream": False, "think": False,
+    body = {"model": OLLAMA_SLOT_MODEL if slot else OLLAMA_MODEL, "stream": False, "think": False,
             "format": SLOT_SCHEMA if slot else SCAN_SCHEMA,
-            "keep_alive": "5m", "options": {"temperature": 0, "num_ctx": 8192},
+            "keep_alive": "5m", "options": {"temperature": 0, "num_ctx": OLLAMA_NUM_CTX},
             "messages": [{"role": "user", "content": SLOT_PROMPT if slot else SCAN_PROMPT + note,
                           "images": [base64.standard_b64encode(img).decode()]}]}
     req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", json.dumps(body).encode(),
