@@ -196,8 +196,24 @@
   .seg button.on{background:var(--gold);color:#231a0d}
   .st-view{position:relative;width:100%;max-height:78vh;background:#000;border-radius:10px;overflow:hidden;margin:auto}
   .st-view video{width:100%;height:100%;object-fit:contain;display:block}
+  .st-live{position:relative;width:100%}
+  .st-shotwrap{display:none;position:relative}
+  .st-view.has-shot .st-shotwrap{display:block}
+  .st-shot{width:100%;display:block}
+  .st-rings{position:absolute;inset:0}
+  .st-view.has-shot .st-live{position:absolute;right:8px;bottom:8px;width:28%;z-index:2;border:2px solid #fff6;
+    border-radius:8px;overflow:hidden;box-shadow:0 4px 16px #000a;cursor:pointer}
+  .st-view.has-shot .st-live .st-slot{border-width:1px}
+  .st-capture{display:block;width:100%;margin:10px 0 4px;padding:16px;border:0;border-radius:14px;background:var(--gold);
+    color:#231a0d;font:800 20px 'Bricolage Grotesque',sans-serif;cursor:pointer}
+  .st-capture:disabled{opacity:.45;cursor:default}
+  .st-strip{display:flex;gap:6px;overflow-x:auto;margin:6px 0}
+  .st-strip button{flex:none;background:var(--panel);border:1px solid var(--line2);border-radius:99px;color:var(--ink);
+    font:12px 'IBM Plex Mono',monospace;padding:5px 10px;cursor:pointer}
+  .st-strip button.on{border-color:var(--gold)}
   .st-slots{position:absolute;inset:0}
-  .st-slot{position:absolute;border:2px dashed #fff5;border-radius:8px;cursor:pointer}
+  .st-slot{position:absolute;border:2px dashed #fff5;border-radius:8px}
+  .st-slot.ring{border-width:5px;border-style:solid;cursor:pointer}
   .st-slot.occ{border-style:solid;border-color:#fffa}
   .st-slot[style*="border-color"]{border-width:5px;border-style:solid}
   .st-slot.unsure{animation:blink 1s infinite}
@@ -294,29 +310,35 @@ function render(){
   if(ja) j.scrollLeft=ja.offsetLeft-j.offsetLeft-j.clientWidth/2+ja.offsetWidth/2;
   const showSearch=!["home","bulk","station"].includes(active);
   document.querySelector(".controls").style.display=showSearch?"flex":"none";
+  if(active!=="station") stopStation();   // camera off + GPU released on every other page
+  document.body.classList.toggle("stmode",active==="station");
   if(active==="home") return renderHome();
   if(active==="portfolio") return renderPortfolio();
-  if(active!=="station") stopStation();
-  document.body.classList.toggle("stmode",active==="station");
   if(active==="station") return renderStation();
   if(active==="bulk") return renderBulk();
   return renderSet();
 }
 
 /* ---------- Sorting station ----------
-   Phone on the mount, looking down at a grid taped on the table. Deal cards into the grid;
-   when the view settles, every slot holding a new card is cropped from the full-res frame
-   and read as a single card, and each slot lights up with its pile. Pull the KEEPs, sweep
-   the rest, deal again: the next snap files the previous batch (undo-able).
-   Finish (normal/reverse/ball) is never guessed: you pre-split the pile and set it here. */
+   Phone on the mount, looking down at a grid taped on the table. Deal a batch and tap
+   📸 Capture (or let Auto fire when the table settles): the frame is frozen, every occupied
+   slot is cropped from the full-res frame and read as a single card, and the results draw
+   on the frozen photo, so you can sweep and deal the next batch while this one reads.
+   Capturing the next batch files the previous one (marks owned / adds to the portfolio),
+   with undo. Finish (normal/reverse/ball) is never guessed: you pre-split the pile and set
+   it here. While the station is open it claims the homelab GPU, so finance waits like it
+   does for the TV. */
 const ST=(()=>{try{return JSON.parse(localStorage.getItem("pkmn-station"))||{};}catch(e){return{};}})();
-ST.layout=ST.layout||"3x4"; ST.finish=ST.finish||"normal"; ST.mode=ST.mode||"sort";
+ST.layout=ST.layout||"3x4"; ST.finish=ST.finish||"normal"; ST.mode=ST.mode||"sort"; ST.trigger=ST.trigger||"tap";
 ST.log=ST.log||[]; ST.undo=ST.undo||null;
 const saveST=()=>{try{localStorage.setItem("pkmn-station",JSON.stringify(ST));}catch(e){}};
 const LAYOUTS={"1":[1,1],"3x3":[3,3],"3x4":[3,4]};   // cols x rows, phone held portrait
 const ST_LABEL={binder:["📕 KEEP","#ff5a4e"],single:["💎 SINGLE","#f2c14e"],slab:["🛡 SLAB","#4ecdc4"],
   bulk:["📦 STEPH","#9aa0a6"],add:["＋ ADD","#5ad17a"],dup:["DUP?","#f29a4e"],unknown:["? tap","#f29a4e"]};
-let stVideo=null, stStream=null, stTimer=null, stWake=null, stSlots=[], stBusy=false, stMsg="", stPrev=null, stStable=0;
+let stVideo=null, stStream=null, stTimer=null, stClaim=null, stWake=null, stSlots=[], stMsg="", stPrev=null, stStable=0;
+let stOccKey="", stOccSince=0;
+// ponytail: batches live in memory for this visit; a reload drops unfiled ones (the log survives)
+let stBatches=[], stShown=null;   // stShown = index on the big view, null = newest
 const stSmallW=160;
 
 function slotRects(vw,vh){
@@ -332,12 +354,14 @@ function regionPx(gray,W,rect,k){const [x,y,w,h]=rect.map(v=>Math.round(v*k)), o
 const stdev=a=>{const m=a.reduce((p,v)=>p+v,0)/a.length;return Math.sqrt(a.reduce((p,v)=>p+(v-m)*(v-m),0)/a.length);};
 const mad=(a,b)=>{let t=0;for(let i=0;i<a.length;i++)t+=Math.abs(a[i]-b[i]);return t/a.length;};
 // same, after removing each region's mean: auto-exposure shifting as cards land must not
-// look like a new card in every slot (that re-read the whole grid)
+// look like a new card in every slot
 const madShape=(a,b)=>{const ma=a.reduce((p,v)=>p+v,0)/a.length, mb=b.reduce((p,v)=>p+v,0)/b.length;
   let t=0;for(let i=0;i<a.length;i++)t+=Math.abs(a[i]-ma-(b[i]-mb));return t/a.length;};
-let stOccKey="", stOccSince=0;
 
+const claimGpu=()=>fetch("api/gpu-claim",{method:"POST",headers:authHdr()}).catch(()=>{});
 function stopStation(){clearInterval(stTimer);stTimer=null;
+  if(stClaim){clearInterval(stClaim);stClaim=null;
+    fetch("api/gpu-claim",{method:"DELETE",headers:authHdr(),keepalive:true}).catch(()=>{});}
   if(stStream)stStream.getTracks().forEach(t=>t.stop()); stStream=null; stVideo=null;
   if(stWake){stWake.release().catch(()=>{});stWake=null;}}
 
@@ -361,24 +385,32 @@ function renderStation(){
       ${seg("mode",[["sort","Sort pile"],["collection","Add to collection"]])}
       ${seg("layout",[["1","1"],["3x3","3×3"],["3x4","3×4"]])}
       ${seg("finish",[["normal","Normal"],["reverse","Reverse"],["poke","Poké Ball"],["master","Master Ball"]])}
+      ${seg("trigger",[["tap","📸 Tap"],["auto","Auto"]])}
     </div>
-    <div class="st-view"><video playsinline muted autoplay></video><div class="st-slots"></div></div>
+    <div class="st-view">
+      <div class="st-shotwrap"><img class="st-shot" alt=""><div class="st-rings"></div></div>
+      <div class="st-live"><video playsinline muted autoplay></video><div class="st-slots"></div></div>
+    </div>
+    <button class="st-capture" data-capture>📸 Capture</button>
     <div class="st-msg" data-msg></div>
-    <div class="bulk-actions"><button class="sift-btn on" data-snap>Snap now</button>
+    <div class="st-strip" data-strip></div>
+    <div class="bulk-actions">
       <button class="sift-btn" data-undo ${ST.undo?"":"disabled"}>↶ Undo last filing</button>
       <button class="sift-btn" data-new>New session</button></div>
     <div class="st-sum" data-sum></div>`;
   main.appendChild(sec);
-  sec.querySelectorAll("[data-mode],[data-layout],[data-finish]").forEach(b=>b.onclick=()=>{
-    const k=b.dataset.mode?"mode":b.dataset.layout?"layout":"finish"; ST[k]=b.dataset[k]; saveST();
-    if(k!=="finish"){stSlots=[];} renderStation();});
   sec.querySelector("[data-home]").onclick=()=>setActive("home");
-  sec.querySelector("[data-snap]").onclick=()=>snapStation(true);
+  sec.querySelectorAll("[data-mode],[data-layout],[data-finish],[data-trigger]").forEach(b=>b.onclick=()=>{
+    const k=["mode","layout","finish","trigger"].find(k=>b.dataset[k]); ST[k]=b.dataset[k]; saveST();
+    if(k==="layout") stSlots=[]; renderStation();});
+  sec.querySelector("[data-capture]").onclick=()=>captureBatch(true);
   sec.querySelector("[data-undo]").onclick=undoFiling;
-  sec.querySelector("[data-new]").onclick=b=>{const el=b.target;if(el.textContent!=="really?"){el.textContent="really?";return;}
-    ST.log=[];ST.undo=null;stSlots.forEach(sl=>sl.res=null);saveST();renderStation();};
+  sec.querySelector("[data-new]").onclick=e=>{const el=e.target;if(el.textContent!=="really?"){el.textContent="really?";return;}
+    stBatches.forEach(fileBatch); ST.log=[];ST.undo=null;stBatches=[];stShown=null;saveST();renderStation();};
+  sec.querySelector(".st-live").onclick=()=>{stShown=stShown===-1?null:-1;drawStation();};   // tap the inset: big live view
   stVideo=sec.querySelector("video");
   if(!stStream) fetch("api/warm",{method:"POST",headers:authHdr()}).catch(()=>{});  // load the model while you deal
+  if(!stClaim){claimGpu();stClaim=setInterval(claimGpu,30000);}
   const start=s=>{stStream=s;stVideo.srcObject=s;stVideo.play().catch(()=>{});
     if(navigator.wakeLock)navigator.wakeLock.request("screen").then(w=>stWake=w).catch(()=>{});
     clearInterval(stTimer); stTimer=setInterval(tickStation,300);};
@@ -392,7 +424,7 @@ function tickStation(){
   const v=stVideo; if(!v||!v.videoWidth||active!=="station") return;
   const vw=v.videoWidth, vh=v.videoHeight, k=stSmallW/vw, W=stSmallW, H=Math.round(vh*k);
   const rects=slotRects(vw,vh);
-  if(stSlots.length!==rects.length) stSlots=rects.map(()=>({sig:null,res:null,occ:false,changed:false}));
+  if(stSlots.length!==rects.length) stSlots=rects.map(()=>({sig:null,occ:false,changed:false}));
   const cv=tickStation.cv||(tickStation.cv=document.createElement("canvas")); cv.width=W; cv.height=H;
   const cx=cv.getContext("2d",{willReadFrequently:true}); cx.drawImage(v,0,0,W,H);
   const px=cx.getImageData(0,0,W,H).data, gray=new Uint8Array(W*H);
@@ -400,41 +432,57 @@ function tickStation(){
   stStable=stPrev&&mad(gray,stPrev)<3?stStable+1:0; stPrev=gray;
   rects.forEach((r,i)=>{const sl=stSlots[i]; sl.rect=r; const a=regionPx(gray,W,r,k);
     sl.cur=a; sl.occ=stdev(a)>18;                       // white table is flat, a card is busy
-    sl.changed=sl.occ&&(!sl.sig||madShape(a,sl.sig)>12);
-    if(sl.res&&!sl.occ) sl.res.gone=true;});            // pulled / swept
-  // still dealing? wait until which slots hold cards has stopped changing for ~2s, so one
-  // batch goes out instead of a half-dealt one plus a re-read
+    sl.changed=sl.occ&&(!sl.sig||madShape(a,sl.sig)>12);});
+  // Auto: wait until which slots hold cards has stopped changing for ~2s (still dealing)
   const occKey=stSlots.map(sl=>sl.occ?1:0).join("");
   if(occKey!==stOccKey){stOccKey=occKey;stOccSince=Date.now();}
-  if(stStable>=4&&Date.now()-stOccSince>2000&&!stBusy&&stSlots.some(sl=>sl.changed)) snapStation(false);
+  if(ST.trigger==="auto"&&stStable>=4&&Date.now()-stOccSince>2000&&stSlots.some(sl=>sl.changed)) captureBatch(false);
   drawStation();
 }
 
+// the batch on the big view: newest unless you tapped another in the strip
+const shownBatch=()=>stShown===-1?null:stShown!=null?stBatches[stShown]:stBatches[stBatches.length-1];
+
 function drawStation(){
-  const box=document.querySelector(".st-slots"), v=stVideo; if(!box) return;
-  const msg=document.querySelector("[data-msg]"); if(msg) msg.textContent=stMsg||
-    (v&&v.videoWidth?`${v.videoWidth}×${v.videoHeight} camera · ${stBusy?"reading…":stStable>=4?"steady — deal cards into the grid":"waiting for the table to settle"}`:"starting camera…");
+  const sec=document.querySelector(".station"), v=stVideo; if(!sec||!sec.querySelector(".st-view")) return;
+  const b=shownBatch(), view=sec.querySelector(".st-view");
+  view.classList.toggle("has-shot",!!b);
+  // live camera: big until the first capture, then a small inset (tap it to enlarge)
   if(v&&v.videoWidth){
-    box.parentElement.style.aspectRatio=v.videoWidth+"/"+v.videoHeight;
-    box.innerHTML=stSlots.map((sl,i)=>{const [x,y,w,h]=sl.rect||[0,0,0,0];
-      const r=sl.res, [lbl,col]=r&&r.pile?(r.filed?(r.gone?["",""]:["✓ filed","#666"]):ST_LABEL[r.pile]):r&&r.reading?["…","#7aa2f7"]:["",""];
-      const unsure=r&&r.pile&&!r.filed&&!r.ok;
-      return `<div class="st-slot${sl.occ?" occ":""}${r&&r.gone?" gone":""}${unsure?" unsure":""}" data-slot="${i}"
-        style="left:${x/v.videoWidth*100}%;top:${y/v.videoHeight*100}%;width:${w/v.videoWidth*100}%;height:${h/v.videoHeight*100}%;${col?"border-color:"+col:""}">
-        ${lbl?`<span style="background:${col}">${lbl}${unsure?" ?":""}</span>`:""}
-        ${r&&r.card&&!r.filed?`<em>${r.card.name}${r.price?` · $${r.price.toFixed(2)}`:""}</em>`:""}</div>`;}).join("");
-    box.querySelectorAll("[data-slot]").forEach(d=>d.onclick=()=>slotSheet(+d.dataset.slot));}
-  const sum=document.querySelector("[data-sum]"); if(sum){
-    const t={};for(const e of ST.log){t[e.pile]=t[e.pile]||{n:0,v:0};t[e.pile].n++;t[e.pile].v+=e.price||0;}
-    sum.innerHTML=`<b>This session:</b> ${ST.log.length} cards · `+Object.entries(t).map(([p,x])=>
-      `${ST_LABEL[p]?ST_LABEL[p][0]:p} ${x.n}${x.v>=1?` (${money(x.v)})`:""}`).join(" · ");}
+    sec.querySelector(".st-live").style.aspectRatio=v.videoWidth+"/"+v.videoHeight;
+    sec.querySelector(".st-slots").innerHTML=stSlots.map(sl=>{const [x,y,w,h]=sl.rect||[0,0,0,0];
+      return `<div class="st-slot${sl.occ?" occ":""}" style="left:${x/v.videoWidth*100}%;top:${y/v.videoHeight*100}%;width:${w/v.videoWidth*100}%;height:${h/v.videoHeight*100}%"></div>`;}).join("");}
+  const shot=sec.querySelector(".st-shot");
+  if(b){if(shot.dataset.n!==String(b.n)){shot.src=b.img;shot.dataset.n=b.n;}
+    sec.querySelector(".st-rings").innerHTML=b.todo.map(i=>{const [x,y,w,h]=b.rects[i], r=b.res[i];
+      if(r&&r.empty) return "";
+      const [lbl,col]=r&&r.pile?(b.filed&&r.pile!=="bulk"&&r.pile!=="single"?["✓ "+ST_LABEL[r.pile][0].split(" ")[1],"#666"]:ST_LABEL[r.pile]):["…","#7aa2f7"];
+      const unsure=r&&r.pile&&!b.filed&&!r.ok;
+      return `<div class="st-slot ring${unsure?" unsure":""}" data-slot="${i}" style="left:${x*100}%;top:${y*100}%;width:${w*100}%;height:${h*100}%;border-color:${col}">
+        <span style="background:${col}">${lbl}${unsure?" ?":""}</span>${r&&r.card?`<em>${r.card.name}${r.price?` · $${r.price.toFixed(2)}`:""}</em>`:""}</div>`;}).join("");
+    sec.querySelectorAll(".st-rings [data-slot]").forEach(d=>d.onclick=()=>slotSheet(b,+d.dataset.slot));}
+  const occN=stSlots.filter(sl=>sl.occ).length, cap=sec.querySelector("[data-capture]");
+  cap.textContent=occN?`📸 Capture ${occN} card${occN>1?"s":""}`:"📸 Capture (no cards in the grid)"; cap.disabled=!occN;
+  sec.querySelector("[data-msg]").textContent=stMsg||(v&&v.videoWidth?`${v.videoWidth}×${v.videoHeight} camera · ${
+    ST.trigger==="auto"?(stStable>=4?"steady: deal a batch":"waiting for the table to settle"):"deal a batch, then Capture"}`:"starting camera…");
+  // the queue: each batch's progress; tap one to look at it
+  sec.querySelector("[data-strip]").innerHTML=stBatches.map((x,j)=>{const rs=x.todo.map(i=>x.res[i]).filter(r=>r&&r.pile);
+    const keep=rs.filter(r=>r.pile==="binder"||r.pile==="add").length, q=rs.filter(r=>!r.ok&&!x.filed).length;
+    const st=x.state==="error"?"⚠ failed":x.state!=="done"?`⏳ ${x.why||`reading ${rs.length}/${x.todo.length}`}`:x.filed?"✓ filed":`${keep} keep${q?` · ${q} to check`:""}`;
+    return `<button data-b="${j}" class="${x===b?"on":""}">#${x.n} · ${st}</button>`;}).slice(-6).join("");
+  sec.querySelectorAll("[data-b]").forEach(el=>el.onclick=()=>{stShown=+el.dataset.b===stBatches.length-1?null:+el.dataset.b;drawStation();});
+  const t={};for(const e of ST.log){t[e.pile]=t[e.pile]||{n:0,v:0};t[e.pile].n++;t[e.pile].v+=e.price||0;}
+  sec.querySelector("[data-sum]").innerHTML=`<b>This session:</b> ${ST.log.length} cards · `+Object.entries(t).map(([p,x])=>
+    `${ST_LABEL[p]?ST_LABEL[p][0]:p} ${x.n}${x.v>=1?` (${money(x.v)})`:""}`).join(" · ");
 }
 
-// which pile a resolved slot goes to; `claimed` keeps two copies in one batch from both being KEEP
+// which pile a resolved card goes to; `claimed` keeps two copies (in this or an earlier,
+// not-yet-filed batch) from both being KEEP
+function cardKey(r){return r.card.set?oid(r.card.set,r.card.n,r.v):r.card.id+"|"+r.v+"|"+r.grade;}
 function decide(r,claimed){
-  const tracked=r.card&&r.card.set, key=tracked?oid(r.card.set,r.card.n,r.v):r.card?(r.card.id+"|"+r.v+"|"+r.grade):"";
   if(!r.card) return "unknown";
-  const tc=tracked&&findCard(r.card.set,r.card.n), have=tracked&&isOwned(r.card.set,tc,r.v);
+  const tracked=r.card.set, key=cardKey(r);
+  const have=tracked&&isOwned(r.card.set,findCard(r.card.set,r.card.n),r.v);
   const inExtras=EXTRAS.some(e=>(e.card===(r.card.id||r.card.set+"-"+r.card.n))&&e.v===r.v&&(e.grade||"")===r.grade);
   if(ST.mode==="sort"){
     if(r.grade) return "slab";
@@ -453,51 +501,56 @@ function slotCard(x){
   return {read:x.read,grade:g,cands,ok:x.sure,card:cands[0]||null};}
 function priceOf(r){
   if(!r.card) return 0;
-  if(r.card.set){const c=findCard(r.card.set,r.card.n);r.v=finishToVariant(c,ST.finish);return price(c,r.v);}
-  r.v=ST.finish==="normal"?"normal":"reverse"; return r.card.price||0;}
-function settle(r,claimed){r.price=priceOf(r);r.pile=decide(r,claimed);}
+  if(r.card.set){const c=findCard(r.card.set,r.card.n);r.v=finishToVariant(c,r.finish);return price(c,r.v);}
+  r.v=r.finish==="normal"?"normal":"reverse"; return r.card.price||0;}
+// re-decide every unfiled card across batches in order, so "first copy is the KEEP" holds
+// even while two batches are in flight
+function settleAll(){const claimed=new Set();
+  for(const b of stBatches){if(b.filed) continue;
+    for(const i of b.todo){const r=b.res[i]; if(!r||r.empty) continue;
+      r.price=priceOf(r); r.pile=decide(r,claimed);}}}
 
-function snapStation(manual){
-  const v=stVideo; if(stBusy||!v||!v.videoWidth) return;
+function captureBatch(manual){
+  const v=stVideo; if(!v||!v.videoWidth) return;
   const todo=stSlots.map((sl,i)=>[sl,i]).filter(([sl])=>manual?sl.occ:sl.changed);
-  if(!todo.length){if(manual){stMsg="No cards in the grid";setTimeout(()=>{stMsg="";},2000);} return;}
-  fileBatch();                                       // dealing again = the last batch is sorted
+  if(!todo.length) return;
+  stBatches.forEach(x=>{x.fileOnDone=true; if(x.state==="done") fileBatch(x);});   // capturing again = earlier batches are sorted
   const full=document.createElement("canvas"); full.width=v.videoWidth; full.height=v.videoHeight;
   full.getContext("2d").drawImage(v,0,0);
+  const sk=Math.min(1,900/full.width), shot=document.createElement("canvas");
+  shot.width=full.width*sk; shot.height=full.height*sk; shot.getContext("2d").drawImage(full,0,0,shot.width,shot.height);
+  const b={n:(stBatches.length?stBatches[stBatches.length-1].n:0)+1, img:shot.toDataURL("image/jpeg",0.7),
+    rects:stSlots.map(sl=>[sl.rect[0]/full.width,sl.rect[1]/full.height,sl.rect[2]/full.width,sl.rect[3]/full.height]),
+    todo:todo.map(([,i])=>i), res:{}, state:"sending", finish:ST.finish};
   const slots=todo.map(([sl,i])=>{
     const [x,y,w,h]=sl.rect, m=0.1*w, cx=Math.max(0,x-m), cy=Math.max(0,y-m);
     const cw=Math.min(full.width,x+w+m)-cx, ch=Math.min(full.height,y+h+m)-cy, k=Math.min(1,1000/ch);
     const c=document.createElement("canvas"); c.width=cw*k; c.height=ch*k;
     c.getContext("2d").drawImage(full,cx,cy,cw,ch,0,0,c.width,c.height);
-    sl.sig=sl.cur; sl.res={reading:true};
+    sl.sig=sl.cur;
     return {slot:i,img:c.toDataURL("image/jpeg",0.88).split(",")[1]};});
-  stBusy=true; drawStation();
-  // (re)settle every slot read so far, in slot order so "first copy is the KEEP" is stable;
-  // on the final pass, log each card once for the session summary
-  const show=(j,final)=>{const claimed=new Set(), byslot={};
-    for(const x of j.slots||[]) byslot[x.slot]=x;
-    for(const [sl,i] of todo){const x=byslot[i];
-      if(x){const keep=sl.res&&sl.res.card&&sl.res.picked?sl.res:null;
-        sl.res=keep||slotCard(x); settle(sl.res,claimed);}
-      else if((j.empty||[]).includes(i)) sl.res=null;          // nothing there after all
-      if(final&&sl.res&&sl.res.pile){ST.log.push({pile:sl.res.pile,price:sl.res.price,name:sl.res.card&&sl.res.card.name});sl.res.logi=ST.log.length-1;}}
-    drawStation();};
+  stBatches.push(b); stShown=null; drawStation();
+  const apply=j=>{for(const x of j.slots||[]){const r=b.res[x.slot];
+      if(!(r&&r.picked)){b.res[x.slot]=slotCard(x);b.res[x.slot].finish=b.finish;}}
+    for(const i of j.empty||[]) b.res[i]={empty:true};
+    settleAll(); drawStation();};
   fetch("api/scan",{method:"POST",headers:authHdr(),body:JSON.stringify({slots})})
     .then(r=>{if(r.status===401){canEdit=false;throw new Error("password rejected");}return r.json();})
-    .then(j=>{if(j.error)throw new Error(j.error);
-      return pollScan(j.id,w=>{show(w,false);
-        stMsg=w.status==="running"?`reading… ${(w.slots||[]).length+(w.empty||[]).length}/${todo.length}`:"⏳ "+waitText(w);drawStation();});})
-    .then(j=>{stMsg="";show(j,true);saveST();})
-    .catch(e=>{stMsg="⚠ "+e.message+(canEdit?"":" — re-enter it");todo.forEach(([sl])=>{sl.res=null;sl.sig=null;});
-      if(!canEdit) renderStation();})
-    .then(()=>{stBusy=false;drawStation();});
+    .then(j=>{if(j.error)throw new Error(j.error); b.state="reading";
+      return pollScan(j.id,w=>{b.why=w.status==="running"?"":waitText(w);apply(w);});})
+    .then(j=>{b.state="done";b.why="";apply(j);
+      for(const i of b.todo){const r=b.res[i]; if(r&&r.pile){ST.log.push({pile:r.pile,price:r.price,name:r.card&&r.card.name});r.logi=ST.log.length-1;}}
+      saveST(); if(b.fileOnDone) fileBatch(b); drawStation();})
+    .catch(e=>{b.state="error";stMsg="⚠ "+e.message+(canEdit?"":" — re-enter it");
+      todo.forEach(([sl])=>{sl.sig=null;}); if(!canEdit) renderStation(); else drawStation();});
 }
 
-// apply every unfiled result: KEEP/ADD mark owned or join the portfolio. Unsure KEEP/ADD
-// and unanswered DUP? are skipped (never file a guess).
-function fileBatch(){
+// apply a batch: KEEP/ADD mark owned or join the portfolio. Unsure KEEP/ADD and unanswered
+// DUP? are skipped (never file a guess).
+function fileBatch(b){
+  if(b.filed||b.state!=="done") return; b.filed=true;
   const rec={owned:[],extras:[]}, jobs=[];
-  for(const sl of stSlots){const r=sl.res; if(!r||!r.pile||r.filed) continue; r.filed=true;
+  for(const i of b.todo){const r=b.res[i]; if(!r||!r.pile||r.empty) continue;
     const act=r.pile==="binder"||r.pile==="add"||r.pile==="dup"&&r.copy;
     if(!act||!r.ok&&r.pile!=="dup") continue;
     const tracked=r.card.set;
@@ -509,15 +562,15 @@ function fileBatch(){
         set:tracked||"",v:r.v,grade:r.grade,price:r.price||0,img:r.card.img||""}).then(x=>rec.extras.push(x.id)));}}
   if(rec.owned.length) scheduleSave();
   Promise.all(jobs).catch(e=>{stMsg="⚠ "+e.message;}).then(()=>{if(rec.owned.length||rec.extras.length){ST.undo=rec;saveST();
-    const u=document.querySelector("[data-undo]");if(u)u.disabled=false;}});
+    const u=document.querySelector("[data-undo]");if(u)u.disabled=false;} drawStation();});
 }
 function undoFiling(){const u=ST.undo; if(!u) return;
   u.owned.forEach(k=>{overrides[k]=false;}); if(u.owned.length) scheduleSave();
   Promise.all(u.extras.map(delExtra)).then(()=>{ST.undo=null;saveST();stMsg=`↶ undid ${u.owned.length+u.extras.length} filings`;renderStation();});}
 
-// tap a slot: confirm / pick the right card, or answer DUP?
-function slotSheet(i){
-  const sl=stSlots[i], r=sl&&sl.res; if(!r||!r.pile||r.filed) return;
+// tap a card on the photo: confirm / pick the right card, or answer DUP?
+function slotSheet(b,i){
+  const r=b.res[i]; if(!r||!r.pile||b.filed) return;
   const box=document.querySelector(".st-view"), sh=document.createElement("div"); sh.className="st-sheet";
   const read=r.read?`read “${r.read.name} ${r.read.number}${r.read.total?"/"+r.read.total:""}”`:"couldn't read this card";
   sh.innerHTML=`<div class="sift-hint">${read}</div>
@@ -527,14 +580,11 @@ function slotSheet(i){
       ${c.img?`<img src="${c.img}" alt="">`:""}<span>${c.name} #${c.n}<br><small>${c.set?DATA.sets.find(x=>x.id===c.set).name:c.set_name}</small></span></button>`).join("")}</div>
     <div class="bulk-actions"><button class="sift-btn" data-none>Not any of these: skip it</button><button class="sift-btn" data-close>Close</button></div>`;
   box.appendChild(sh);
-  const done=()=>{sh.remove();if(r.logi!=null)ST.log[r.logi]={pile:r.pile,price:r.price,name:r.card&&r.card.name};saveST();drawStation();};
-  sh.querySelectorAll("[data-c]").forEach(b=>b.onclick=()=>{r.card=r.cands[+b.dataset.c];r.ok=true;r.picked=true;
-    const claimed=new Set(stSlots.filter(x=>x!==sl&&x.res&&(x.res.pile==="binder"||x.res.pile==="add")&&!x.res.filed)
-      .map(x=>x.res.card.set?oid(x.res.card.set,x.res.card.n,x.res.v):x.res.card.id+"|"+x.res.v+"|"+x.res.grade));
-    settle(r,claimed);done();});
+  const done=()=>{sh.remove();settleAll();if(r.logi!=null)ST.log[r.logi]={pile:r.pile,price:r.price,name:r.card&&r.card.name};saveST();drawStation();};
+  sh.querySelectorAll("[data-c]").forEach(el=>el.onclick=()=>{r.card=r.cands[+el.dataset.c];r.ok=true;r.picked=true;done();});
   const cp=sh.querySelector("[data-copy]"); if(cp) cp.onclick=()=>{r.copy=true;r.ok=true;done();};
   const sk=sh.querySelector("[data-skip]"); if(sk) sk.onclick=()=>{r.copy=false;done();};
-  sh.querySelector("[data-none]").onclick=()=>{r.card=null;r.pile="unknown";r.filed=true;done();};
+  sh.querySelector("[data-none]").onclick=()=>{r.card=null;r.ok=true;done();};
   sh.querySelector("[data-close]").onclick=()=>sh.remove();
 }
 
