@@ -49,4 +49,11 @@ assert r["sure"]                                                                
 data["sets"][2]["cards"].append({"n": "9", "name": "Ivysaur"})
 r = server.resolve(data, [{"name": "Ivysaur", "number": "", "total": "", "finish": "normal"}])[0]
 assert not r["sure"]                                                                         # now in two sets -> ask
+data["sets"][2]["cards"].append({"n": "84", "name": "Voltaic Lightning Energy"})
+assert server.match(data, "Voltaic ⚡ Energy", "", "")[0]["name"] == "Voltaic Lightning Energy"   # symbol in the name
+assert server.match(data, "Voltaic Energy", "", "")[0]["name"] == "Voltaic Lightning Energy"     # dropped word
+assert server.match(data, "Pikachu", "", "") and not server.match(data, "Raichu", "", "")         # no false widening
+data["sets"][0]["cards"].append({"n": "17", "name": "Lampent"}); data["sets"][1]["cards"].append({"n": "37", "name": "Lampent"})
+assert server.match(data, "Lampent", "017", "", prefer=("b",))[0]["set"] == "b"                # voted set beats a stray number
+assert server.match(data, "Lampent", "017", "")[0]["set"] == "a"                                 # no vote: the number decides
 print("ok")

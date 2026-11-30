@@ -211,8 +211,23 @@ SLAB_NOTE = (" If the card is sealed in a graded slab: grader is the label's com
 SLOT_PARALLEL = 3
 
 
+# energy-type symbols printed in card names ("Voltaic ⚡ Energy" is Voltaic Lightning Energy)
+_SYMBOLS = {"⚡": "lightning", "🔥": "fire", "💧": "water", "🌿": "grass", "🍃": "grass", "👊": "fighting",
+            "✊": "fighting", "🔮": "psychic", "👁": "psychic", "🌙": "darkness", "⚫": "darkness",
+            "⚙": "metal", "🐉": "dragon", "⭐": "colorless"}
+
+
 def _norm(name):
+    for sym, word in _SYMBOLS.items():
+        name = name.replace(sym, " " + word + " ")
     return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def _in_order(read, card):
+    """Every word read appears in the card's name, in order ('Voltaic Energy' in 'Voltaic
+    Lightning Energy'): a dropped word or an unknown symbol, not a different card."""
+    want, have = re.findall(r"[a-z0-9]+", read.lower()), iter(re.findall(r"[a-z0-9]+", card.lower()))
+    return len(want) >= 2 and all(w in have for w in want)
 
 
 def _num(x):
@@ -247,6 +262,24 @@ def _secret(h):
     return bool(st) and int(_num(h["n"]) or 0) > st
 
 
+def _cands(data, name):
+    """Every tracked card this name could be (similarity >= 0.8), with its score."""
+    want, out = _norm(name), []
+    for s in data["sets"]:
+        for c in s["cards"]:
+            cn = _norm(c["name"])
+            sc = difflib.SequenceMatcher(None, want, cn).ratio()
+            # the owner ("Erika's", "N's", "Team Rocket's") is small print above the name and
+            # often missed: "Weepinbell" must still consider Erika's Weepinbell
+            if sc < 0.8 and len(want) >= 4 and cn.endswith(want) and "s" in cn[:-len(want)]:
+                sc = 0.95
+            elif sc < 0.8 and _in_order(name, c["name"]):
+                sc = 0.9
+            if sc >= 0.8:
+                out.append({"set": s["id"], "n": c["n"], "name": c["name"], "_s": sc})
+    return out
+
+
 def match(data, name, number, total="", prefer=(), full_art=None):
     """Tracked-set cards for a read, best first. The name is the reliable part of a read
     (numbers get confused with HP on small/far cards), so: cards named like this, an
@@ -256,18 +289,7 @@ def match(data, name, number, total="", prefer=(), full_art=None):
     number). Tolerates OCR slop: "181/167",
     "Greedentex" ~ "Greedent ex". Empty when nothing tracked has this name."""
     num, tot = _num(number), _num(total)
-    want = _norm(name)
-    cands = []
-    for s in data["sets"]:
-        for c in s["cards"]:
-            cn = _norm(c["name"])
-            sc = difflib.SequenceMatcher(None, want, cn).ratio()
-            # the owner ("Erika's", "N's", "Team Rocket's") is small print above the name and
-            # often missed: "Weepinbell" must still consider Erika's Weepinbell
-            if sc < 0.8 and len(want) >= 4 and cn.endswith(want) and "s" in cn[:-len(want)]:
-                sc = 0.95
-            if sc >= 0.8:
-                cands.append({"set": s["id"], "n": c["n"], "name": c["name"], "_s": sc})
+    cands = _cands(data, name)
     if not cands:
         return []
     # number + set total both agree: that beats a slightly better name (a read that
@@ -287,6 +309,10 @@ def match(data, name, number, total="", prefer=(), full_art=None):
     best = max(h["_s"] for h in cands)
     cands = [h for h in cands if h["_s"] >= best - 0.05]
     exact = [h for h in cands if num and h["n"].lstrip("0") == num]
+    # the batch clearly voted for a set that has this card: a number hit elsewhere is a misread
+    # (Pitch Black's Lampent 037 read as 017 = White Flare's Lampent)
+    if prefer and any(h["set"] in prefer for h in cands):
+        exact = [h for h in exact if h["set"] in prefer]
     if exact:
         if tot and len(exact) > 1:
             exact.sort(key=lambda h: set_total(h["set"]) != tot)
@@ -391,14 +417,15 @@ def resolve(data, cards, prefer=None):
         # is on the read's side (regular vs full art); the station asks about the rest
         tot = _num(c.get("total", ""))
         voted = bool(m) and m[0]["set"] in prefer
-        # uniqueness is judged within the batch's voted set when the card landed there (Goldeen
-        # exists in four sets, once in Pitch Black), else across every tracked set
-        twins = [h for h in (match(data, c["name"], "", "") if m else [])
-                 if _norm(h["name"]) == _norm(m[0]["name"]) and _secret(h) == _secret(m[0])
-                 and (not voted or h["set"] in prefer)]
-        # a misread total doesn't veto a voted set, unless it names another set holding this card
+        # every print this read could be: same side of the total, any close name (plain
+        # "Vanillite" could be N's Vanillite), within the batch's voted set when the card landed
+        # there (Goldeen exists in four sets, once in Pitch Black), else across all sets
+        twins = [h for h in (_cands(data, c["name"]) if m else [])
+                 if h["_s"] >= 0.85 and _secret(h) == _secret(m[0]) and (not voted or h["set"] in prefer)]
+        # a total that is some OTHER set's real total says the name is wrong ("Leavanny" /217 was
+        # a cut-off Beautifly); a total no set has ('/099') is just a misread digit
         tot_ok = bool(m) and (not tot or set_total(m[0]["set"]) == tot or
-                              voted and not any(set_total(h["set"]) == tot for h in match(data, c["name"], "", "")))
+                              not any(set_total(st["id"]) == tot for st in data["sets"]))
         sure = bool(m) and tot_ok and \
             (_num(m[0]["n"]) == _num(c["number"]) or _norm(m[0]["name"]) == _norm(c["name"]) and len(twins) == 1) or \
             bool(ext) and ext["sure"]
@@ -420,8 +447,12 @@ def name_vote(data, cards):
         votes.update(sets)
     if not votes:
         return None
-    best, k = votes.most_common(1)[0]
-    return best if k >= max(3, len(cards) / 2) else None
+    top = votes.most_common(2)
+    best, k = top[0]
+    second = top[1][1] if len(top) > 1 else 0
+    # a clear win only: a mixed pile (Pitch Black + 30th Celebration, which reprints many
+    # names) narrowly voted Pitch Black and filed a 30th Tropius as Pitch Black's
+    return best if k >= max(3, len(cards) / 2) and k >= 1.5 * second else None
 
 
 # Scans run on the homelab GPU (Ollama over Tailscale), which the TV also uses, so
