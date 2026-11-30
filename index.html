@@ -331,6 +331,11 @@ function regionPx(gray,W,rect,k){const [x,y,w,h]=rect.map(v=>Math.round(v*k)), o
   for(let j=y;j<y+h;j+=2)for(let i=x;i<x+w;i+=2) out.push(gray[j*W+i]||0); return out;}
 const stdev=a=>{const m=a.reduce((p,v)=>p+v,0)/a.length;return Math.sqrt(a.reduce((p,v)=>p+(v-m)*(v-m),0)/a.length);};
 const mad=(a,b)=>{let t=0;for(let i=0;i<a.length;i++)t+=Math.abs(a[i]-b[i]);return t/a.length;};
+// same, after removing each region's mean: auto-exposure shifting as cards land must not
+// look like a new card in every slot (that re-read the whole grid)
+const madShape=(a,b)=>{const ma=a.reduce((p,v)=>p+v,0)/a.length, mb=b.reduce((p,v)=>p+v,0)/b.length;
+  let t=0;for(let i=0;i<a.length;i++)t+=Math.abs(a[i]-ma-(b[i]-mb));return t/a.length;};
+let stOccKey="", stOccSince=0;
 
 function stopStation(){clearInterval(stTimer);stTimer=null;
   if(stStream)stStream.getTracks().forEach(t=>t.stop()); stStream=null; stVideo=null;
@@ -394,9 +399,13 @@ function tickStation(){
   stStable=stPrev&&mad(gray,stPrev)<3?stStable+1:0; stPrev=gray;
   rects.forEach((r,i)=>{const sl=stSlots[i]; sl.rect=r; const a=regionPx(gray,W,r,k);
     sl.cur=a; sl.occ=stdev(a)>18;                       // white table is flat, a card is busy
-    sl.changed=sl.occ&&(!sl.sig||mad(a,sl.sig)>12);
+    sl.changed=sl.occ&&(!sl.sig||madShape(a,sl.sig)>12);
     if(sl.res&&!sl.occ) sl.res.gone=true;});            // pulled / swept
-  if(stStable>=4&&!stBusy&&stSlots.some(sl=>sl.changed)) snapStation(false);
+  // still dealing? wait until which slots hold cards has stopped changing for ~2s, so one
+  // batch goes out instead of a half-dealt one plus a re-read
+  const occKey=stSlots.map(sl=>sl.occ?1:0).join("");
+  if(occKey!==stOccKey){stOccKey=occKey;stOccSince=Date.now();}
+  if(stStable>=4&&Date.now()-stOccSince>2000&&!stBusy&&stSlots.some(sl=>sl.changed)) snapStation(false);
   drawStation();
 }
 
@@ -462,16 +471,22 @@ function snapStation(manual){
     sl.sig=sl.cur; sl.res={reading:true};
     return {slot:i,img:c.toDataURL("image/jpeg",0.88).split(",")[1]};});
   stBusy=true; drawStation();
+  // (re)settle every slot read so far, in slot order so "first copy is the KEEP" is stable;
+  // on the final pass, log each card once for the session summary
+  const show=(j,final)=>{const claimed=new Set(), byslot={};
+    for(const x of j.slots||[]) byslot[x.slot]=x;
+    for(const [sl,i] of todo){const x=byslot[i];
+      if(x){const keep=sl.res&&sl.res.card&&sl.res.picked?sl.res:null;
+        sl.res=keep||slotCard(x); settle(sl.res,claimed);}
+      else if((j.empty||[]).includes(i)) sl.res=null;          // nothing there after all
+      if(final&&sl.res&&sl.res.pile){ST.log.push({pile:sl.res.pile,price:sl.res.price,name:sl.res.card&&sl.res.card.name});sl.res.logi=ST.log.length-1;}}
+    drawStation();};
   fetch("api/scan",{method:"POST",headers:authHdr(),body:JSON.stringify({slots})})
     .then(r=>{if(r.status===401){canEdit=false;throw new Error("password rejected");}return r.json();})
     .then(j=>{if(j.error)throw new Error(j.error);
-      return pollScan(j.id,w=>{stMsg="⏳ "+waitText(w);drawStation();});})
-    .then(j=>{stMsg=""; const claimed=new Set(), byslot={};
-      for(const x of j.slots) byslot[x.slot]=x;
-      for(const [sl,i] of todo){const x=byslot[i];
-        sl.res=x?slotCard(x):{card:null,cands:[],ok:false,read:null,grade:""}; settle(sl.res,claimed);
-        ST.log.push({pile:sl.res.pile,price:sl.res.price,name:sl.res.card&&sl.res.card.name}); sl.res.logi=ST.log.length-1;}
-      saveST();})
+      return pollScan(j.id,w=>{show(w,false);
+        stMsg=w.status==="running"?`reading… ${(w.slots||[]).length+(w.empty||[]).length}/${todo.length}`:"⏳ "+waitText(w);drawStation();});})
+    .then(j=>{stMsg="";show(j,true);saveST();})
     .catch(e=>{stMsg="⚠ "+e.message+(canEdit?"":" — re-enter it");todo.forEach(([sl])=>{sl.res=null;sl.sig=null;});
       if(!canEdit) renderStation();})
     .then(()=>{stBusy=false;drawStation();});
@@ -511,8 +526,8 @@ function slotSheet(i){
       ${c.img?`<img src="${c.img}" alt="">`:""}<span>${c.name} #${c.n}<br><small>${c.set?DATA.sets.find(x=>x.id===c.set).name:c.set_name}</small></span></button>`).join("")}</div>
     <div class="bulk-actions"><button class="sift-btn" data-none>Not any of these: skip it</button><button class="sift-btn" data-close>Close</button></div>`;
   box.appendChild(sh);
-  const done=()=>{sh.remove();ST.log[r.logi]={pile:r.pile,price:r.price,name:r.card&&r.card.name};saveST();drawStation();};
-  sh.querySelectorAll("[data-c]").forEach(b=>b.onclick=()=>{r.card=r.cands[+b.dataset.c];r.ok=true;
+  const done=()=>{sh.remove();if(r.logi!=null)ST.log[r.logi]={pile:r.pile,price:r.price,name:r.card&&r.card.name};saveST();drawStation();};
+  sh.querySelectorAll("[data-c]").forEach(b=>b.onclick=()=>{r.card=r.cands[+b.dataset.c];r.ok=true;r.picked=true;
     const claimed=new Set(stSlots.filter(x=>x!==sl&&x.res&&(x.res.pile==="binder"||x.res.pile==="add")&&!x.res.filed)
       .map(x=>x.res.card.set?oid(x.res.card.set,x.res.card.n,x.res.v):x.res.card.id+"|"+x.res.v+"|"+x.res.grade));
     settle(r,claimed);done();});
@@ -655,7 +670,7 @@ function uploadScan(file){return createImageBitmap(file).then(bm=>{
 function pollScan(id,onWait){return new Promise((ok,bad)=>{const tick=()=>
   fetch("api/scan/"+id,{cache:"no-store"}).then(r=>r.json()).then(j=>{
     if(j.status==="done")ok(j);else if(j.error)bad(new Error(j.error));
-    else{onWait&&onWait(j);setTimeout(tick,4000);}}).catch(()=>setTimeout(tick,15000));tick();});}
+    else{onWait&&onWait(j);setTimeout(tick,1000);}}).catch(()=>setTimeout(tick,5000));tick();});}
 const waitText=j=>j.why||(j.ahead?`${j.ahead} photo${j.ahead>1?"s":""} ahead`:"reading…");
 const scanCard=(file,onWait)=>uploadScan(file).then(id=>pollScan(id,onWait));
 

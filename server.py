@@ -14,6 +14,7 @@ State is a single JSON file (STATE_FILE). Single user, low traffic — Flask's
 built-in server behind Caddy is plenty. Guardian restarts it if it dies.
 """
 import base64, collections, difflib, functools, io, json, os, re, tempfile, threading, time, urllib.parse, urllib.request, uuid
+from concurrent.futures import ThreadPoolExecutor
 from build import fetch, price_for
 from PIL import Image
 from flask import Flask, request, jsonify, send_from_directory
@@ -184,8 +185,20 @@ SCAN_PROMPT = ("Every Pokémon TCG card visible in this photo (one card, a table
 
 
 TILE_NOTE = " This is a crop of a bigger photo: skip any card cut off by the image edge."
-SLOT_NOTE = (" This is one slot of a sorting grid: report only the single card (or slab) in "
-             "the middle; ignore slivers of neighbouring cards at the edges.")
+# Station slots: one card per crop, and finish comes from the batch toggle, so a slimmer
+# answer (no finish/box) — half the output tokens. Measured on a real 12-card batch:
+# 25s -> 8.7s with this + 3 reads in flight, same names, more numbers right than smaller crops.
+SLOT_SCHEMA = {"type": "object", "additionalProperties": False,
+               "required": ["name", "number", "total", "full_art", "grader", "grade"],
+               "properties": {k: {"type": "boolean" if k == "full_art" else "string"}
+                              for k in ("name", "number", "total", "full_art", "grader", "grade")}}
+SLOT_PROMPT = ("One Pokémon TCG card (or graded slab) is in the middle of this photo; ignore slivers "
+               "of neighbouring cards at the edges. name: exactly as printed. number/total: the "
+               "collector number printed small in the bottom-left corner (NOT the HP), split at the "
+               "slash (\"070/217\" -> number \"070\", total \"217\"). full_art: true if the artwork "
+               "covers the whole card. grader/grade: the label's company (PSA, BGS, CGC, TAG) and grade "
+               "if it's in a graded slab, else empty. Empty name if there's no card.")
+SLOT_PARALLEL = 3
 
 
 def _norm(name):
@@ -330,15 +343,19 @@ def tv_busy():
     return f"TV is using the GPU ({active})" if active in TV_GPU_APPS else None
 
 
-def _read(img, note=""):
-    body = {"model": OLLAMA_MODEL, "stream": False, "think": False, "format": SCAN_SCHEMA,
+def _read(img, note="", slot=False):
+    body = {"model": OLLAMA_MODEL, "stream": False, "think": False,
+            "format": SLOT_SCHEMA if slot else SCAN_SCHEMA,
             "keep_alive": "5m", "options": {"temperature": 0, "num_ctx": 8192},
-            "messages": [{"role": "user", "content": SCAN_PROMPT + note,
+            "messages": [{"role": "user", "content": SLOT_PROMPT if slot else SCAN_PROMPT + note,
                           "images": [base64.standard_b64encode(img).decode()]}]}
     req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", json.dumps(body).encode(),
                                  {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=600) as r:
-        return json.loads(json.load(r)["message"]["content"])["cards"]
+        out = json.loads(json.load(r)["message"]["content"])
+    if slot:
+        return [{**out, "finish": "normal"}] if out.get("name") else []
+    return out["cards"]
 
 
 def read_cards(img):
@@ -382,7 +399,7 @@ def read_cards(img):
 def scan_worker():
     while True:
         with jobs_lock:
-            queued = sorted(j for j, v in JOBS.items() if v["status"] == "queued")
+            queued = sorted(j for j, v in JOBS.items() if v["status"] in ("queued", "running"))
         if not queued:
             time.sleep(3)
             continue
@@ -405,13 +422,23 @@ def scan_worker():
             else:  # station batch: one crop per occupied grid slot, read as a single card
                 with open(path) as f:
                     slots = json.load(f)["slots"]
-                reads = []
-                for sl in slots:
-                    got = _read(base64.b64decode(sl["img"]), SLOT_NOTE)
-                    if got:
-                        reads.append((sl["slot"], got[0]))
-                res = {"status": "done", "slots": [{"slot": i, **r} for (i, _), r in
-                                                   zip(reads, resolve(data, [c for _, c in reads]))]}
+                reads, empty = [], []
+
+                def one(sl):
+                    got = _read(base64.b64decode(sl["img"]), slot=True)
+                    with jobs_lock:
+                        (reads if got else empty).append((sl["slot"], got[0] if got else None))
+                        mine, gone = list(reads), [i for i, _ in empty]
+                    # publish as each lands so the station lights slots up live. resolve() can hit
+                    # tcgdex, so never under jobs_lock: status polls would hang behind it
+                    part = [{"slot": i, **r} for (i, _), r in zip(mine, resolve(data, [c for _, c in mine]))]
+                    with jobs_lock:
+                        if len(part) >= len(JOBS[jid].get("slots") or []):
+                            JOBS[jid].update(status="running", slots=part, empty=gone)
+                with ThreadPoolExecutor(SLOT_PARALLEL) as ex:
+                    list(ex.map(one, slots))
+                res = {"status": "done", "empty": [i for i, _ in empty],
+                       "slots": [{"slot": i, **r} for (i, _), r in zip(reads, resolve(data, [c for _, c in reads]))]}
         except Exception as e:  # Ollama down/garbled: keep the job, retry in a minute
             with jobs_lock:
                 JOBS[jid]["why"] = f"homelab model unavailable ({type(e).__name__}), retrying"
@@ -473,6 +500,13 @@ for fn in os.listdir(SCAN_DIR):  # re-queue jobs left over from before a restart
     if fn.endswith((".jpg", ".slots.json")):
         JOBS[fn.split(".jpg")[0].split(".slots.json")[0]] = {"status": "queued", "why": ""}
 threading.Thread(target=scan_worker, daemon=True).start()
+
+
+def _warm():  # set totals drive matching; fetch them once at startup, not mid-batch
+    with open(DATA_FILE) as f:
+        for st in json.load(f)["sets"]:
+            set_total(st["id"])
+threading.Thread(target=_warm, daemon=True).start()
 
 
 @app.put("/api/state")
