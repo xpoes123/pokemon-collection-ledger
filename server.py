@@ -261,6 +261,12 @@ def match(data, name, number, total="", prefer=(), full_art=None):
     pinned = [h for h in cands if num and tot and h["n"].lstrip("0") == num and set_total(h["set"]) == tot]
     if pinned:
         return [{k: v for k, v in h.items() if k != "_s"} for h in sorted(pinned, key=lambda h: -h["_s"])]
+    # the printed total is read far more reliably than the number: if it names a set that
+    # has a close name, stay in that set ("Zorua" read off N's Zorua must not jump to plain
+    # Zorua in White Flare, whose total doesn't match)
+    in_total = [h for h in cands if tot and set_total(h["set"]) == tot]
+    if in_total:
+        cands = in_total
     best = max(h["_s"] for h in cands)
     cands = [h for h in cands if h["_s"] >= best - 0.05]
     exact = [h for h in cands if num and h["n"].lstrip("0") == num]

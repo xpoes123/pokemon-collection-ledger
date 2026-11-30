@@ -470,7 +470,7 @@ function drawStation(){
   // the queue: each batch's progress; tap one to look at it
   sec.querySelector("[data-strip]").innerHTML=stBatches.map((x,j)=>{const rs=x.todo.map(i=>x.res[i]).filter(r=>r&&r.pile);
     const keep=rs.filter(r=>r.pile==="binder"||r.pile==="add").length, q=rs.filter(r=>!r.ok&&!x.filed).length;
-    const st=x.state==="error"?"⚠ failed":x.state!=="done"?`⏳ ${x.why||`reading ${rs.length}/${x.todo.length}`}`:x.filed?"✓ filed":`${keep} keep${q?` · ${q} to check`:""}`;
+    const st=x.state==="error"?"⚠ failed":x.state!=="done"?`⏳ ${x.why||`reading ${rs.length}/${x.todo.length}`}`:x.filed?"✓ added":`${keep} keep → added on next capture${q?` · ${q} to check`:""}`;
     return `<button data-b="${j}" class="${x===b?"on":""}">#${x.n} · ${st}</button>`;}).slice(-6).join("");
   sec.querySelectorAll("[data-b]").forEach(el=>el.onclick=()=>{stShown=+el.dataset.b===stBatches.length-1?null:+el.dataset.b;drawStation();});
   const t={};for(const e of ST.log){t[e.pile]=t[e.pile]||{n:0,v:0};t[e.pile].n++;t[e.pile].v+=e.price||0;}
