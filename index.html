@@ -523,7 +523,11 @@ function drawStation(){
   if(b){if(shot.dataset.n!==String(b.n)){shot.src=b.img;shot.dataset.n=b.n;}
     sec.querySelector(".st-rings").innerHTML=b.todo.map(i=>{const [x,y,w,h]=b.rects[i], r=b.res[i];
       if(r&&r.empty) return "";
-      const [lbl,col]=r&&r.pile?(b.filed&&r.pile!=="bulk"&&r.pile!=="single"?["✓ "+ST_LABEL[r.pile][0].split(" ")[1],"#666"]:ST_LABEL[r.pile]):["…","#7aa2f7"];
+      let [lbl,col]=r&&r.pile?(b.filed&&r.pile!=="bulk"&&r.pile!=="single"?["✓ "+ST_LABEL[r.pile][0].split(" ")[1],"#666"]:ST_LABEL[r.pile]):["…","#7aa2f7"];
+      // a card going into the binder shows its set's box code, in that set's colour, so it
+      // goes straight into the right box ("📕 PBL")
+      if(r&&(r.pile==="binder"||r.pile==="add")&&r.card&&r.card.set){const st=DATA.sets.find(x=>x.id===r.card.set);
+        lbl=(r.pile==="add"?"＋ ":"📕 ")+((st&&st.code)||(st&&st.name)||"?"); if(!b.filed) col=setColor(r.card.set);}
       const unsure=r&&r.pile&&!b.filed&&!r.ok;
       return `<div class="st-slot ring${unsure?" unsure":""}" data-slot="${i}" style="left:${x*100}%;top:${y*100}%;width:${w*100}%;height:${h*100}%;border-color:${col}">
         <span style="background:${col}">${lbl}${unsure?" ?":""}</span>${r&&r.card?`<em>${r.card.name}${r.price?` · $${r.price.toFixed(2)}`:""}</em>`:""}</div>`;}).join("");
@@ -543,6 +547,8 @@ function drawStation(){
     `${ST_LABEL[p]?ST_LABEL[p][0]:p} ${x.n}${x.v>=1?` (${money(x.v)})`:""}`).join(" · ");
 }
 
+// a stable, distinct colour per set (hue from the set id) for the box labels
+function setColor(id){let h=0;for(const ch of id)h=(h*31+ch.charCodeAt(0))%360;return `hsl(${h} 80% 62%)`;}
 // which pile a resolved card goes to; `claimed` keeps two copies (in this or an earlier,
 // not-yet-filed batch) from both being KEEP
 function cardKey(r){return r.card.set?oid(r.card.set,r.card.n,r.v):r.card.id+"|"+r.v+"|"+r.grade;}

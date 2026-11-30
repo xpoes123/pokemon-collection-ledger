@@ -169,7 +169,10 @@ def build_set(sheet, setid, owned=None, special_cols=()):
             "owned": {k: True for k in seed},
             "prices": prices,
         })
-    return {"sheet": sheet, "id": setid, "name": setmeta["name"], "cards": cards}
+    # the code printed on the cards (PBL, ASC, MEW...): the station labels KEEPs with it so
+    # they go straight into that set's box. Crown Zenith's gallery (CRZ:GG) shares CRZ's box.
+    code = ((setmeta.get("abbreviation") or {}).get("official") or "").split(":")[0]
+    return {"sheet": sheet, "id": setid, "name": setmeta["name"], "code": code, "cards": cards}
 
 
 def main():
