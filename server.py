@@ -11,7 +11,8 @@ it in the browser gets write access. Not adversarial; just keeps viewers read-on
 State is a single JSON file (STATE_FILE). Single user, low traffic — Flask's
 built-in server behind Caddy is plenty. Guardian restarts it if it dies.
 """
-import base64, difflib, json, os, re, tempfile, threading, time, urllib.request, uuid
+import base64, difflib, functools, json, os, re, tempfile, threading, time, urllib.parse, urllib.request, uuid
+from build import fetch, price_for
 from flask import Flask, request, jsonify
 
 STATE_FILE = os.environ.get("STATE_FILE", os.path.join(os.path.dirname(__file__), "state.json"))
@@ -73,36 +74,86 @@ def get_value():
 SCAN_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["cards"],
                "properties": {"cards": {"type": "array", "items": {
                    "type": "object", "additionalProperties": False,
-                   "required": ["name", "number", "finish"],
+                   "required": ["name", "number", "total", "finish", "grader", "grade"],
                    "properties": {"name": {"type": "string"}, "number": {"type": "string"},
+                                  "total": {"type": "string"},
                                   "finish": {"type": "string",
-                                             "enum": ["normal", "reverse", "poke", "master"]}}}}}}
-SCAN_PROMPT = ("Every Pokémon TCG card visible in this photo (could be one card, a table spread, "
-               "or a binder page), in reading order. For each: the name exactly as printed "
-               "(e.g. \"Charizard ex\"), the collector number before the slash at the bottom "
-               "(\"199\" from \"199/165\"), and the finish: \"reverse\" if the holo shine is on "
-               "the card body rather than the art, \"poke\" or \"master\" if that reverse foil "
-               "has a Poké Ball or Master Ball pattern, else \"normal\". Skip cards you can't read.")
+                                             "enum": ["normal", "reverse", "poke", "master"]},
+                                  "grader": {"type": "string",
+                                             "enum": ["", "PSA", "BGS", "CGC", "TAG", "other"]},
+                                  "grade": {"type": "string"}}}}}}
+SCAN_PROMPT = ("Every Pokémon TCG card visible in this photo (one card, a table spread, a binder "
+               "page, or graded slabs), in reading order. For each: the name exactly as printed "
+               "(e.g. \"Charizard ex\"); the collector number at the bottom split at the slash, "
+               "number=\"199\" and total=\"165\" from \"199/165\" (total empty if there is no slash); "
+               "the finish: \"reverse\" if the holo shine is on the card body rather than the art, "
+               "\"poke\" or \"master\" if that reverse foil has a Poké Ball or Master Ball pattern, "
+               "else \"normal\". If the card is sealed in a graded slab, grader is the company on "
+               "the label (PSA, BGS, CGC, TAG, or other) and grade is the grade on the label "
+               "(e.g. \"10\", \"9.5\"); otherwise both empty. Skip cards you can't read.")
 
 
 def _norm(name):
     return re.sub(r"[^a-z0-9]", "", name.lower())
 
 
-def match(data, name, number):
-    """Cards with this collector number, best name match first. Tolerates OCR slop:
-    "181/167" -> 181, "Greedentex" ~ "Greedent ex"."""
-    num = re.match(r"\D*0*(\d+)", number or "")
+def _num(x):
+    m = re.match(r"\D*0*(\d+)", x or "")
+    return m[1] if m else None
+
+
+@functools.lru_cache(maxsize=2048)
+def tcgdex(path):
+    try:
+        return fetch("https://api.tcgdex.net/v2/en/" + path)
+    except RuntimeError:
+        return None
+
+
+def set_total(setid):
+    return _num(str(((tcgdex("sets/" + setid) or {}).get("cardCount") or {}).get("official", "")))
+
+
+def match(data, name, number, total=""):
+    """Tracked-set cards with this collector number, best first: name similarity, then
+    whether the printed set total agrees. Tolerates OCR slop: "181/167" -> 181,
+    "Greedentex" ~ "Greedent ex". Empty when nothing tracked has this name+number."""
+    num, tot = _num(number), _num(total)
     if not num:
         return []
-    hits = [{"set": s["id"], "n": c["n"], "name": c["name"]}
-            for s in data["sets"] for c in s["cards"] if c["n"].lstrip("0") == num[1]]
     want = _norm(name)
-    score = lambda h: difflib.SequenceMatcher(None, want, _norm(h["name"])).ratio()
-    hits.sort(key=score, reverse=True)
-    # ponytail: no set-symbol reading; a near-tie on name across sets keeps several candidates (UI shows ⚠)
-    good = [h for h in hits if score(h) >= 0.8]
-    return good or hits
+    score = lambda nm: difflib.SequenceMatcher(None, want, _norm(nm)).ratio()
+    hits = [{"set": s["id"], "n": c["n"], "name": c["name"], "_s": score(c["name"])}
+            for s in data["sets"] for c in s["cards"] if c["n"].lstrip("0") == num]
+    hits = [h for h in hits if h["_s"] >= 0.8]
+    if tot and len(hits) > 1:
+        hits.sort(key=lambda h: set_total(h["set"]) != tot)
+    hits.sort(key=lambda h: -h["_s"])  # stable: total breaks name ties
+    return [{k: v for k, v in h.items() if k != "_s"} for h in hits]
+
+
+def lookup(name, number, total, finish):
+    """Any English card on tcgdex (sets we don't track: vintage, slabs, promos)."""
+    num, tot = _num(number), _num(total)
+    briefs = [b for b in tcgdex("cards?name=" + urllib.parse.quote(name)) or []
+              if _num(b.get("localId")) == num and "/tcgp/" not in (b.get("image") or "")]
+    if not briefs:
+        return None
+    setid = lambda b: b["id"].rsplit("-", 1)[0]
+    if tot:  # reprints share name+number; the printed total picks the set
+        briefs.sort(key=lambda b: set_total(setid(b)) != tot)
+    d = tcgdex("cards/" + briefs[0]["id"]) or {}
+    return {"id": briefs[0]["id"], "name": d.get("name", name), "n": briefs[0]["localId"],
+            "set_name": (d.get("set") or {}).get("name", setid(briefs[0])),
+            "rarity": d.get("rarity", ""), "img": briefs[0].get("image"),
+            "price": price_for("reverse" if finish != "normal" else "normal", d.get("pricing")),
+            "alts": len(briefs)}
+
+
+def resolve(data, c):
+    m = match(data, c["name"], c["number"], c.get("total", ""))
+    return {"read": c, "matches": m,
+            "ext": None if m else lookup(c["name"], c["number"], c.get("total", ""), c["finish"])}
 
 
 # Scans run on the homelab GPU (Ollama over Tailscale), which the TV also uses, so
@@ -160,8 +211,7 @@ def scan_worker():
                 got = read_cards(f.read())
             with open(DATA_FILE) as f:
                 data = json.load(f)
-            res = {"status": "done", "cards": [{"read": c, "matches": match(data, c["name"], c["number"])}
-                                               for c in got]}
+            res = {"status": "done", "cards": [resolve(data, c) for c in got]}
         except Exception as e:  # Ollama down/garbled: keep the photo, retry in a minute
             with jobs_lock:
                 JOBS[jid]["why"] = f"homelab model unavailable ({type(e).__name__}), retrying"
